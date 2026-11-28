@@ -331,3 +331,35 @@ describe("runWorkflow", () => {
     expect(result.steps.at(-1)!.error).toContain("limited to 100 steps");
   });
 });
+
+describe("runWorkflow cancellation during an RPC", () => {
+  const abortAfter = (h: Harness, target: string) => {
+    const inner = h.deps.call;
+    h.deps.call = async <T>(method: string, params: unknown) => {
+      const result = await inner<T>(method, params);
+      if (method === target) h.abort.abort();
+      return result;
+    };
+  };
+  const flow = () =>
+    workflow(
+      [node("t", "trigger.manual"), node("a", "agent.prompt", agent)],
+      [edge("t", "a")],
+    );
+
+  it("does not submit the prompt when cancelled while the conversation is created", async () => {
+    const h = harness();
+    abortAfter(h, "conversation.create");
+    const result = await run(h, flow());
+    expect(result.status).toBe("cancelled");
+    expect(h.calls.map((c) => c.method)).not.toContain("turn.submit");
+    expect(result.steps[1]!.error).toBe("Cancelled");
+  });
+
+  it("ends cancelled when the abort lands during the last step's call", async () => {
+    const h = harness();
+    abortAfter(h, "turn.show");
+    const result = await run(h, flow());
+    expect(result.status).toBe("cancelled");
+  });
+});

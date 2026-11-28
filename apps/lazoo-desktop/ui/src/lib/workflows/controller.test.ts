@@ -304,3 +304,35 @@ describe("TEMPLATES", () => {
     }
   });
 });
+
+describe("WorkflowsController saving", () => {
+  it("still saves after a debounce timer fires with nothing left to save", async () => {
+    build();
+    await controller.start();
+    controller.create("First");
+    await controller.flush();
+    expect(bridge.workflows.save).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    expect(controller.getSnapshot().saving).toBe(false);
+
+    controller.create("Second");
+    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    expect(bridge.workflows.save).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a failed save dirty and retries it", async () => {
+    build();
+    await controller.start();
+    bridge.workflows.save.mockRejectedValueOnce({
+      code: "LZ-WORKFLOWS-IO",
+      message: "disk full",
+    });
+    controller.create("Mine");
+    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    expect(bridge.workflows.save).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().saving).toBe(true);
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(bridge.workflows.save).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().saving).toBe(false);
+  });
+});

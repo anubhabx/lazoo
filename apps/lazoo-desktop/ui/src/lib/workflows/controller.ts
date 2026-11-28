@@ -476,6 +476,12 @@ export class WorkflowsController {
   /** Saves now; saves never overlap, and a change made mid-save is saved after it. */
   flush(): Promise<void> {
     if (this.saveRunning) return this.saveRunning;
+    if (!this.dirty) {
+      // With nothing to save the body below would finish before its promise is assigned,
+      // leaving a settled promise in saveRunning and every later save skipped.
+      this.set({ saving: this.saveTimer !== null });
+      return Promise.resolve();
+    }
     this.saveRunning = (async () => {
       try {
         while (this.dirty) {
@@ -503,6 +509,15 @@ export class WorkflowsController {
                 title: failure.code,
                 detail: `${failure.message} Your workflows were not saved.`,
               });
+              // The document is still unsaved: stay dirty and try again on the tick cadence.
+              // ponytail: a lasting failure toasts every 30 s; add backoff if that proves noisy.
+              this.dirty = true;
+              if (!this.disposed) {
+                this.saveTimer ??= setTimeout(() => {
+                  this.saveTimer = null;
+                  void this.flush();
+                }, TICK_MS);
+              }
             }
             break;
           }

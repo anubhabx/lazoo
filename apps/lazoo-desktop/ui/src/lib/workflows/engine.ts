@@ -144,6 +144,8 @@ export async function runWorkflow(
     const conversationId = created.conversation.id;
     step.conversationId = conversationId;
     emit();
+    // RPCs are not interrupted by a cancel, so check before sending the prompt.
+    if (deps.signal.aborted) throw new StepFailure("Cancelled");
     const submitted = await deps.call<{ turn: { id: string } }>(submit.method, {
       ...submit.params,
       conversationId,
@@ -264,7 +266,7 @@ export async function runWorkflow(
   };
 
   const completed = trigger ? await visit(triggerNodeId, "") : false;
-  if (completed) run.status = "succeeded";
+  if (completed) run.status = deps.signal.aborted ? "cancelled" : "succeeded";
   else if (run.status === "running") run.status = "failed";
   run.finishedAt = deps.now().toISOString();
   emit();

@@ -111,7 +111,11 @@ function WorkflowsIndex() {
         title="Workflows"
         description="Recurring work for your agents. Runs while Lazoo is open."
         actions={
-          <Button variant="primary" onClick={() => create()}>
+          <Button
+            variant="primary"
+            disabled={snapshot.status !== "ready"}
+            onClick={() => create()}
+          >
             <Plus size={14} aria-hidden="true" />
             New workflow
           </Button>
