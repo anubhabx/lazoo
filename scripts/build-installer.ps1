@@ -17,6 +17,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Verify -and (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lazoo')) {
+    # The check installs and uninstalls the same product: it would close the running app and
+    # remove its shortcuts and uninstall entry.
+    throw 'Lazoo is installed for this user, and -Verify would remove it. Uninstall it first, or build without -Verify.'
+}
 $repo = Split-Path -Parent $PSScriptRoot
 $desktop = Join-Path $repo 'apps/lazoo-desktop'
 $triple = 'x86_64-pc-windows-msvc'
