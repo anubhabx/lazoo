@@ -83,6 +83,32 @@ const opencode: HarnessChoice = {
   reasoningEffort: null,
 };
 
+/**
+ * The newest offered version of a model: `gpt-6.1-sol` finds `gpt-6.2-sol`.
+ * Names differ only by their version number; an alias such as `opus` has none
+ * and matches itself.
+ */
+export function newestVersion(
+  wanted: string,
+  offered: readonly { id: string }[],
+): string | null {
+  const family = (id: string) => id.replace(/\d+(\.\d+)*/g, "#");
+  const version = (id: string) => (id.match(/\d+/g) ?? []).map(Number);
+  const newer = (a: string, b: string) => {
+    const [x, y] = [version(a), version(b)];
+    for (let i = 0; i < Math.max(x.length, y.length); i += 1)
+      if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+    return false;
+  };
+  return offered
+    .map((model) => model.id)
+    .filter((id) => family(id) === family(wanted))
+    .reduce<string | null>(
+      (best, id) => (best === null || newer(id, best) ? id : best),
+      null,
+    );
+}
+
 export const PRESETS: Preset[] = [
   {
     role: "lead",
@@ -192,15 +218,15 @@ export function whyChoice(role: PresetRole, choice: HarnessChoice): string {
     case "lead:claude-code":
       return "Opus is the community pick for planning and long agentic runs.";
     case "lead:codex":
-      return "GPT-6 Astra handles ambiguous, multi-hour work in Codex.";
+      return "Astra handles ambiguous, multi-hour work in Codex.";
     case "builder:codex":
-      return "GPT-6.1 Sol is Codex's everyday model; strong on mechanical refactors.";
+      return "Sol is Codex's everyday model; strong on mechanical refactors.";
     case "builder:claude-code":
       return "Sonnet is fast and dependable for everyday feature work.";
     case "frontend:claude-code":
       return "Claude is most often preferred for UI and styling work.";
     case "frontend:codex":
-      return "GPT-6.1 Sol produces clean component code at speed.";
+      return "Sol produces clean component code at speed.";
     case "reviewer:codex":
       return "A different vendor reviewing than writing catches more; Astra is thorough.";
     case "reviewer:claude-code":
@@ -257,16 +283,7 @@ export function recommendTeam(
   return drafts;
 }
 
-/** Model suggestions per harness for the editable model field. */
-export const MODEL_SUGGESTIONS: Record<string, string[]> = {
-  "claude-code": ["opus", "sonnet", "haiku", "fable"],
-  codex: ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"],
-  antigravity: ["gemini-3.5-flash", "gemini-3.1-pro"],
-  opencode: [],
-  "grok-build": [],
-};
-
-/** Reasoning effort values each harness accepts; empty means not settable. */
+/** Effort values to offer when a harness does not report its own; empty means not settable. */
 export const EFFORTS: Record<string, string[]> = {
   "claude-code": ["low", "medium", "high", "xhigh", "max"],
   codex: ["low", "medium", "high", "xhigh"],
@@ -277,16 +294,17 @@ export const EFFORTS: Record<string, string[]> = {
 
 /** The `employee.create` parameters for a draft. */
 export function employeeParams(draft: AgentDraft) {
-  const efforts = EFFORTS[draft.provider] ?? [];
+  // The effort picker offers only what the harness reports, so only a harness
+  // known to take no effort at all is blanked here.
+  const known = EFFORTS[draft.provider];
+  const settable = known === undefined || known.length > 0;
   return {
     name: draft.name.trim(),
     provider: draft.provider,
     role: draft.roleLabel,
     instructions: draft.instructions,
     model: draft.model.trim() || null,
-    reasoningEffort: efforts.includes(draft.reasoningEffort)
-      ? draft.reasoningEffort
-      : null,
+    reasoningEffort: settable ? draft.reasoningEffort.trim() || null : null,
     nativeSettings: {},
     authorityMode: draft.authorityMode,
     checkoutPolicy: draft.checkoutPolicy,

@@ -1,0 +1,176 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, test } from "vitest";
+
+import { BridgeProvider, StoreProvider } from "../lib/context";
+import type { EmployeeRecord } from "../lib/protocol";
+import { Store } from "../lib/store";
+import { described } from "../test/describeFixtures";
+import { createFakeBridge } from "../test/fakeBridge";
+import { SettingsPage } from "./Settings";
+
+const employee: EmployeeRecord = {
+  id: "emp-1",
+  name: "forge",
+  provider: "codex",
+  role: "implementer",
+  instructions: "Keep the diff small.",
+  model: "gpt-6.2-sol",
+  reasoningEffort: "medium",
+  nativeSettings: { profile: "work" },
+  authorityMode: "self-decision",
+  checkoutPolicy: "isolated",
+  activationPolicy: "notice-turns",
+  idleTimeoutSeconds: 600,
+  enabled: true,
+  configurationRevision: 4,
+  createdAt: "2026-11-01T00:00:00Z",
+  updatedAt: "2026-11-01T00:00:00Z",
+  disabledAt: null,
+};
+
+function mount() {
+  const bridge = createFakeBridge();
+  bridge.on("employee.list", [employee]);
+  bridge.on("provider.list", [
+    {
+      provider: "codex",
+      detected: true,
+      executable: "x",
+      discoverySource: "path",
+    },
+  ]);
+  bridge.on("provider.describe", described());
+  bridge.on("employee.update", { employee });
+  bridge.on("employee.create", { employee });
+  const store = new Store(bridge, { statusPollMs: 0, debounceMs: 10 });
+  store.navigate({ kind: "settings", section: "employees" });
+  render(
+    <StoreProvider value={store}>
+      <BridgeProvider value={bridge}>
+        <SettingsPage />
+      </BridgeProvider>
+    </StoreProvider>,
+  );
+  return bridge;
+}
+
+beforeEach(() => localStorage.clear());
+
+describe("Employees", () => {
+  test("Edit opens the same form with the employee's values, and the harness is fixed", async () => {
+    mount();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit forge" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit forge" });
+    expect(within(dialog).getByLabelText("Name")).toHaveValue("forge");
+    expect(within(dialog).getByLabelText("Role")).toHaveValue("implementer");
+    expect(within(dialog).getByLabelText("Harness")).toBeDisabled();
+    expect(within(dialog).getByLabelText("Model")).toHaveValue("gpt-6.2-sol");
+    expect(within(dialog).getByLabelText("Reasoning effort")).toHaveValue(
+      "medium",
+    );
+    expect(within(dialog).getByLabelText("Authority ceiling")).toHaveValue(
+      "self-decision",
+    );
+  });
+
+  test("saving sends employee.update with the revision and keeps what the form does not show", async () => {
+    const bridge = mount();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit forge" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit forge" });
+    const model = within(dialog).getByLabelText("Model");
+    await within(model).findByRole("option", {
+      name: "GPT-6.3 Astra · gpt-6.3-astra",
+    });
+    await user.selectOptions(model, "gpt-6.3-astra");
+    await user.selectOptions(
+      within(dialog).getByLabelText("Reasoning effort"),
+      "high",
+    );
+    await user.selectOptions(
+      within(dialog).getByLabelText("Authority ceiling"),
+      "full-autonomy",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("employee.update")).toHaveLength(1),
+    );
+    expect(bridge.callsTo("employee.update")[0]).toEqual({
+      id: "emp-1",
+      expectedRevision: 4,
+      name: "forge",
+      role: "implementer",
+      model: "gpt-6.3-astra",
+      reasoningEffort: "high",
+      authorityMode: "full-autonomy",
+      checkoutPolicy: "isolated",
+      instructions: "Keep the diff small.",
+      nativeSettings: { profile: "work" },
+      activationPolicy: "notice-turns",
+      idleTimeoutSeconds: 600,
+      enabled: true,
+      idempotencyKey: expect.any(String),
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Edit forge" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(bridge.callsTo("employee.list").length).toBeGreaterThan(1);
+  });
+
+  test("an employee can be edited back to the harness default", async () => {
+    const bridge = mount();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit forge" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit forge" });
+    const model = within(dialog).getByLabelText("Model");
+    await within(model).findByRole("option", {
+      name: "GPT-6.3 Astra · gpt-6.3-astra",
+    });
+    await user.selectOptions(model, "");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("employee.update")[0]).toMatchObject({
+        model: "",
+      }),
+    );
+  });
+
+  test("a new employee picks its model and effort from the harness's lists", async () => {
+    const bridge = mount();
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "New employee" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "New employee" });
+    await user.type(within(dialog).getByLabelText("Name"), "nova");
+    const model = within(dialog).getByLabelText("Model");
+    await within(model).findByRole("option", {
+      name: "GPT-6.3 Astra · gpt-6.3-astra",
+    });
+    await user.selectOptions(model, "gpt-6.3-astra");
+    await user.selectOptions(
+      within(dialog).getByLabelText("Reasoning effort"),
+      "xhigh",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create employee" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("employee.create")[0]).toMatchObject({
+        name: "nova",
+        provider: "codex",
+        model: "gpt-6.3-astra",
+        reasoningEffort: "xhigh",
+        instructions: "",
+      }),
+    );
+  });
+});

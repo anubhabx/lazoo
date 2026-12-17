@@ -566,7 +566,10 @@ export class Store {
           connectionError: failure,
           bridgeMissing: true,
         });
-      } else if (failure.code === "LZ-DESKTOP-DAEMON-OFFLINE") {
+      } else if (
+        failure.code === "LZ-DESKTOP-DAEMON-OFFLINE" ||
+        failure.code === "LZ-DESKTOP-TIMEOUT"
+      ) {
         this.set({ connection: "uncertain", connectionError: failure });
       }
     }
@@ -961,6 +964,8 @@ export class Store {
     method: string,
     params: Record<string, unknown>,
     operation: string,
+    /** Shows the failure where it happened, instead of a toast. */
+    onFailure?: (failure: RpcFailure) => void,
   ) {
     if (this.isBusy(operation)) return null;
     this.setBusy(operation, true);
@@ -974,11 +979,13 @@ export class Store {
     } catch (error) {
       const failure = asFailure(error);
       if (!isTransient(failure)) this.settle(operation);
-      this.toast({
-        tone: "error",
-        title: failure.code,
-        detail: failure.message,
-      });
+      if (onFailure) onFailure(failure);
+      else
+        this.toast({
+          tone: "error",
+          title: failure.code,
+          detail: failure.message,
+        });
       return null;
     } finally {
       this.setBusy(operation, false);
@@ -992,6 +999,7 @@ export class Store {
 export function isTransient(failure: RpcFailure): boolean {
   return (
     failure.code === "LZ-DESKTOP-DAEMON-OFFLINE" ||
+    failure.code === "LZ-DESKTOP-TIMEOUT" ||
     failure.code === "LZ-DESKTOP-IPC" ||
     failure.code === "LZ-DESKTOP-INVALID-RESPONSE" ||
     failure.code === "LZ-IPC"

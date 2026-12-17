@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { ProviderListEntry } from "./protocol";
-import { employeeParams, recommendTeam } from "./presets";
+import { employeeParams, newestVersion, recommendTeam } from "./presets";
 
 function harnesses(...detected: string[]): ProviderListEntry[] {
   return ["codex", "claude-code", "opencode", "antigravity", "grok-build"].map(
@@ -54,6 +54,16 @@ describe("recommended team", () => {
     expect(team.map((draft) => draft.key)).toContain("quick");
     expect(team.find((draft) => draft.key === "researcher")?.provider).toBe(
       "antigravity",
+    );
+  });
+
+  test("a preset model follows its family to the newest offered version", () => {
+    const offered = ["gpt-6-sol", "gpt-6.2-sol", "gpt-6.10-sol", "gpt-7-astra"];
+    const list = offered.map((id) => ({ id }));
+    expect(newestVersion("gpt-6.1-sol", list)).toBe("gpt-6.10-sol");
+    expect(newestVersion("gpt-6-terra", list)).toBeNull();
+    expect(newestVersion("opus", [{ id: "fable" }, { id: "opus" }])).toBe(
+      "opus",
     );
   });
 

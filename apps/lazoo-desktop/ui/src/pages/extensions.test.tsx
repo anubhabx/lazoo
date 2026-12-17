@@ -1,20 +1,23 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { BridgeProvider, StoreProvider } from "../lib/context";
 import type {
   PluginMutationResult,
   PluginPreview,
   PluginTargetOutcome,
+  SkillInventoryEntry,
   SkillMutationResult,
 } from "../lib/protocol";
 import { Store, type SettingsSection } from "../lib/store";
 import { createFakeBridge, type FakeBridge } from "../test/fakeBridge";
 import {
+  EXT_HOME,
   PREVIEW_ID,
   PROFILE_ID,
+  inventoryEntry,
   librarySkill,
   personal,
   pluginList,
@@ -119,6 +122,28 @@ async function openAddDialog(user: ReturnType<typeof userEvent.setup>) {
 beforeEach(() => localStorage.clear());
 
 describe("Skills page", () => {
+  test("a skill brought in from this computer has no update and removing it says it is the only copy", async () => {
+    const user = userEvent.setup();
+    const bridge = skillBridge();
+    bridge.on(
+      "skill.list",
+      skillList({
+        library: [librarySkill("code-review", { adopted: true })],
+      }),
+    );
+    mount(bridge, "skills");
+    await user.click(
+      await screen.findByRole("button", { name: "More for code-review" }),
+    );
+    expect(
+      screen.queryByRole("menuitem", { name: "Update" }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Remove" }));
+    expect(
+      await screen.findByText(/the library now holds its only copy/),
+    ).toBeInTheDocument();
+  });
+
   test("lists the library with its harness toggles and what else sees it", async () => {
     const bridge = skillBridge();
     const { container } = mount(bridge, "skills");
@@ -142,17 +167,23 @@ describe("Skills page", () => {
       "Also visible to OpenCode through ~/.claude/skills",
     );
 
-    // The unmanaged group lists skills Lazoo does not own, once per name.
-    const unmanaged = screen.getByRole("list", { name: "Unmanaged skills" });
-    const group = within(unmanaged)
-      .getAllByRole("listitem")
-      .filter((item) => item.tagName === "DIV");
+    // Skills Lazoo does not own are listed once per name, with where they are
+    // only after the row is opened.
+    const computer = screen.getByRole("list", {
+      name: "Skills on this computer",
+    });
+    const group = within(computer).getAllByRole("listitem");
     expect(group).toHaveLength(1);
     expect(group[0]).toHaveTextContent("pdf-forms");
-    expect(group[0]).toHaveTextContent("Claude Code");
-    expect(group[0]).toHaveTextContent("Codex");
+    expect(group[0]).toHaveTextContent("Claude, Codex");
+    expect(group[0]).toHaveTextContent("2 separate copies");
+    expect(group[0]).not.toHaveTextContent("duplicate");
+    expect(group[0]).not.toHaveTextContent("real-dir");
+    await userEvent.click(
+      within(group[0]!).getByRole("button", { name: "Where pdf-forms is" }),
+    );
     expect(group[0]).toHaveTextContent("real-dir");
-    expect(group[0]).toHaveTextContent("duplicate");
+    expect(group[0]).toHaveTextContent("~\\.codex\\skills\\pdf-forms");
 
     const results = await axe.run(container, {
       runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },
@@ -573,29 +604,27 @@ describe("Skills page", () => {
     expect(dialog).not.toHaveTextContent("Installed 1 skill");
   });
 
-  test("Add to library prefills the directory as a local source", async () => {
+  test("a folder source is picked in Explorer", async () => {
     const bridge = skillBridge();
-    bridge.on("skill.list", () =>
-      skillList({
-        inventory: [...skillList().inventory].map((entry) =>
-          entry.name === "pdf-forms" && entry.provider === "claude-code"
-            ? { ...entry, canonicalPath: "\\\\?\\C:\\skills\\pdf-forms" }
-            : entry,
-        ),
-      }),
-    );
+    bridge.pickFolder = vi.fn(async () => "C:\\skills\\pdf-forms");
     const user = userEvent.setup();
     mount(bridge, "skills");
-    await user.click(
-      await screen.findByRole("button", { name: "Add pdf-forms to library" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Add skills" });
-    expect(within(dialog).getByLabelText("Source")).toHaveValue(
-      "C:\\skills\\pdf-forms",
-    );
+    const dialog = await openAddDialog(user);
+    // Only a folder source has a picker.
     expect(
-      within(dialog).getByRole("button", { name: "Folder" }),
-    ).toHaveAttribute("aria-pressed", "true");
+      within(dialog).queryByRole("button", { name: "Browse…" }),
+    ).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Folder" }));
+    await user.click(within(dialog).getByRole("button", { name: "Browse…" }));
+    expect(bridge.pickFolder).toHaveBeenCalledWith(
+      "Choose a skill folder",
+      undefined,
+    );
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText("Source")).toHaveValue(
+        "C:\\skills\\pdf-forms",
+      ),
+    );
   });
 
   test("the command palette's Add skills opens the dialog", async () => {
@@ -613,6 +642,575 @@ describe("Skills page", () => {
       await screen.findByRole("dialog", { name: "Add skills" }),
     ).toBeInTheDocument();
     expect(store.getSnapshot().extensionIntent).toBeNull();
+  });
+});
+
+const AGENTS = `${EXT_HOME}\\.agents\\skills`;
+const CLAUDE = `${EXT_HOME}\\.claude\\skills`;
+
+/** One harness's view of `name` in `root`; a different `real` root makes it a link. */
+function place(
+  name: string,
+  provider: string,
+  root: string,
+  real = root,
+  overrides: Partial<SkillInventoryEntry> = {},
+) {
+  return inventoryEntry(name, provider, {
+    path: `${root}\\${name}`,
+    canonicalPath: `${real}\\${name}`,
+    kind: root === real ? "real-dir" : "link",
+    ...overrides,
+  });
+}
+
+function computerBridge(inventory: SkillInventoryEntry[]) {
+  const bridge = createFakeBridge();
+  bridge.on("system.status", status());
+  bridge.on("skill.list", () =>
+    skillList({ library: [], exposures: [], inventory }),
+  );
+  return bridge;
+}
+
+const adoptOutcome = (params: unknown): SkillMutationResult => ({
+  ...skillOutcome("skill.adopt"),
+  revision: (params as { expectedRevision: number }).expectedRevision + 1,
+});
+
+async function openAdopt(
+  user: ReturnType<typeof userEvent.setup>,
+  button = "Bring all into library",
+) {
+  await user.click(await screen.findByRole("button", { name: button }));
+  return screen.findByRole("dialog", { name: "Bring skills into the library" });
+}
+
+describe("Skills on this computer", () => {
+  test("one folder reported with either slash is counted once", async () => {
+    const user = userEvent.setup();
+    const bridge = computerBridge([
+      place("alpha", "claude-code", CLAUDE),
+      place("alpha", "opencode", CLAUDE.replaceAll("\\", "/")),
+    ]);
+    mount(bridge, "skills");
+    await user.click(
+      await screen.findByRole("button", { name: "Bring all into library" }),
+    );
+    expect(
+      await screen.findByText("1 skill. 1 folder becomes a link."),
+    ).toBeInTheDocument();
+  });
+
+  test("links to one folder are one copy and are never called duplicates", async () => {
+    const user = userEvent.setup();
+    mount(
+      computerBridge([
+        place("alpha", "codex", AGENTS),
+        place("alpha", "github-copilot", AGENTS),
+        place("alpha", "claude-code", CLAUDE, AGENTS),
+        place("alpha", "opencode", CLAUDE, AGENTS),
+        place("beta", "claude-code", CLAUDE),
+        place("beta", "codex", AGENTS),
+        place("gamma", "codex", AGENTS, AGENTS, { duplicate: true }),
+      ]),
+      "skills",
+    );
+    const list = await screen.findByRole("list", {
+      name: "Skills on this computer",
+    });
+    const [alpha, beta, gamma] = within(list).getAllByRole("listitem");
+    expect(alpha).toHaveTextContent("Claude, Codex, Copilot, OpenCode");
+    expect(alpha).not.toHaveTextContent(/cop(y|ies)/);
+    expect(beta).toHaveTextContent("2 separate copies");
+    expect(list).not.toHaveTextContent(/duplicate/i);
+    expect(gamma).not.toHaveTextContent(/cop(y|ies)/);
+    expect(
+      screen.getByText("3 skills. 1 has separate copies."),
+    ).toBeInTheDocument();
+
+    // Paths show only when a row is opened.
+    const toggle = within(alpha!).getByRole("button", {
+      name: "Where alpha is",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(alpha).not.toHaveTextContent(".agents");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(alpha).toHaveTextContent("~\\.agents\\skills\\alpha");
+    expect(alpha).toHaveTextContent("~\\.claude\\skills\\alpha");
+    expect(alpha).toHaveTextContent("link");
+  });
+
+  test("the filter narrows the lists and the count line follows it", async () => {
+    const user = userEvent.setup();
+    const names = ["pdf-forms", "api-design", "debugging", "sql-tuning"];
+    mount(
+      computerBridge([
+        ...names.map((name) => place(name, "codex", AGENTS)),
+        place("pdf-forms", "claude-code", CLAUDE, CLAUDE, {
+          checksum: "sha256:other",
+        }),
+        ...["a", "b", "c", "d"].map((name) =>
+          place(`tool-${name}`, "codex", AGENTS),
+        ),
+      ]),
+      "skills",
+    );
+    expect(
+      await screen.findByText(
+        "8 skills. 1 has separate copies, 1 of those differs.",
+      ),
+    ).toBeInTheDocument();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Filter skills" }),
+      "FORMS",
+    );
+    expect(
+      await screen.findByText(
+        "1 skill. 1 has separate copies, 1 of those differs.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Bring 1 shown into library" }),
+    ).toBeInTheDocument();
+    await user.clear(screen.getByRole("searchbox"));
+    await user.type(screen.getByRole("searchbox"), "no such skill");
+    expect(await screen.findByText("No skills match.")).toBeInTheDocument();
+  });
+
+  test("Bring all sends every skill, keeping the newest of the copies that differ", async () => {
+    const bridge = computerBridge([
+      place("delta", "codex", AGENTS, AGENTS, {
+        checksum: "sha256:delta-old",
+        modifiedAt: "2026-08-01T00:00:00Z",
+        fileCount: 2,
+        bytes: 2048,
+      }),
+      place("delta", "claude-code", CLAUDE, CLAUDE, {
+        checksum: "sha256:delta-new",
+        modifiedAt: "2026-11-20T00:00:00Z",
+        fileCount: 4,
+        bytes: 8192,
+      }),
+      place("epsilon", "codex", AGENTS),
+      place("epsilon", "claude-code", CLAUDE, AGENTS),
+      place("gamma", "codex", AGENTS),
+    ]);
+    bridge.on("skill.adopt", adoptOutcome);
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    expect(dialog).toHaveTextContent(
+      "Lazoo keeps one copy of each skill in its library. Every folder that has the skill now becomes a link to that copy, so every harness keeps seeing it.",
+    );
+    expect(dialog).toHaveTextContent("3 skills.");
+    expect(dialog).toHaveTextContent("5 folders become links.");
+    expect(dialog).toHaveTextContent("moved to a backup folder, not deleted");
+
+    // Only the skill whose copies differ asks which to keep.
+    const group = within(dialog).getByRole("radiogroup", {
+      name: /Which copy of delta to keep/,
+    });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios).toHaveLength(2);
+    expect(group).toHaveTextContent("~\\.agents\\skills\\delta");
+    expect(group).toHaveTextContent("2 files");
+    expect(group).toHaveTextContent("4 files");
+    expect(group).toHaveTextContent("8.0 KiB");
+    expect(radios[1]).toBeChecked();
+    expect(within(dialog).getAllByRole("radiogroup")).toHaveLength(1);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 3 into library" }),
+    );
+    await waitFor(() => expect(bridge.callsTo("skill.adopt")).toHaveLength(1));
+    expect(bridge.callsTo("skill.adopt")[0]).toEqual({
+      items: [
+        {
+          name: "delta",
+          path: `${CLAUDE}\\delta`,
+          checksum: "sha256:delta-new",
+        },
+        {
+          name: "epsilon",
+          path: `${AGENTS}\\epsilon`,
+          checksum: skillInfo("epsilon").checksum,
+        },
+        {
+          name: "gamma",
+          path: `${AGENTS}\\gamma`,
+          checksum: skillInfo("gamma").checksum,
+        },
+      ],
+      expectedRevision: 7,
+    });
+    expect(
+      await within(dialog).findByText("Brought 3 skills into the library."),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(bridge.callsTo("skill.list")).toHaveLength(2));
+  });
+
+  test("a chosen skill and a chosen copy are what is sent", async () => {
+    const bridge = computerBridge([
+      place("delta", "codex", AGENTS, AGENTS, {
+        checksum: "sha256:delta-old",
+        modifiedAt: "2026-08-01T00:00:00Z",
+      }),
+      place("delta", "claude-code", CLAUDE, CLAUDE, {
+        checksum: "sha256:delta-new",
+        modifiedAt: "2026-11-20T00:00:00Z",
+      }),
+      place("epsilon", "codex", AGENTS),
+      place("gamma", "codex", AGENTS),
+    ]);
+    bridge.on("skill.adopt", adoptOutcome);
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select delta" }),
+    );
+    await user.click(screen.getByRole("checkbox", { name: "Select gamma" }));
+    const dialog = await openAdopt(user, "Bring 2 into library");
+    await user.click(within(dialog).getAllByRole("radio")[0]!);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 2 into library" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("skill.adopt")[0]).toEqual({
+        items: [
+          {
+            name: "delta",
+            path: `${AGENTS}\\delta`,
+            checksum: "sha256:delta-old",
+          },
+          {
+            name: "gamma",
+            path: `${AGENTS}\\gamma`,
+            checksum: skillInfo("gamma").checksum,
+          },
+        ],
+        expectedRevision: 7,
+      }),
+    );
+  });
+
+  test("skills the harness manages are collapsed and cannot be chosen", async () => {
+    const user = userEvent.setup();
+    mount(
+      computerBridge([
+        place("mine", "codex", AGENTS),
+        place(
+          "imagegen",
+          "codex",
+          `${EXT_HOME}\\.codex\\skills\\.system`,
+          undefined,
+          {
+            origin: "harness",
+            adoptable: false,
+          },
+        ),
+        place(
+          "doc-coauthoring",
+          "claude-code",
+          `${CLAUDE}\\synced`,
+          undefined,
+          {
+            origin: "synced",
+            adoptable: false,
+          },
+        ),
+        place("nested", "codex", `${AGENTS}\\repo\\skills`, undefined, {
+          origin: "collection",
+          adoptable: false,
+        }),
+      ]),
+      "skills",
+    );
+    const group = await screen.findByRole("button", {
+      name: /Managed by the harness/,
+    });
+    expect(group).toHaveTextContent("(3)");
+    expect(group).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("imagegen")).toBeNull();
+    expect(screen.getByText("4 skills.")).toBeInTheDocument();
+    await user.click(group);
+    expect(group).toHaveAttribute("aria-expanded", "true");
+    const managed = screen.getByRole("list", {
+      name: "Skills managed by the harness",
+    });
+    expect(within(managed).getAllByRole("listitem")).toHaveLength(3);
+    expect(managed).toHaveTextContent("Built in");
+    expect(managed).toHaveTextContent("Synced from your account");
+    expect(managed).toHaveTextContent("Inside a linked repository");
+    expect(screen.getByText(/so they stay where they are/)).toBeInTheDocument();
+    expect(within(managed).queryByRole("checkbox")).toBeNull();
+    expect(
+      screen.getByRole("checkbox", { name: "Select mine" }),
+    ).toBeInTheDocument();
+    // Bring all leaves them out.
+    const dialog = await openAdopt(user);
+    expect(dialog).toHaveTextContent("1 skill.");
+  });
+
+  test("with no adoptable flag from the daemon nothing is offered", async () => {
+    mount(
+      computerBridge([
+        place("alpha", "codex", AGENTS, AGENTS, { adoptable: undefined }),
+      ]),
+      "skills",
+    );
+    const list = await screen.findByRole("list", {
+      name: "Skills on this computer",
+    });
+    expect(list).toHaveTextContent("alpha");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /into library/ })).toBeNull();
+  });
+
+  test("a stale revision reloads and asks to try again", async () => {
+    const bridge = computerBridge([place("alpha", "codex", AGENTS)]);
+    bridge.fail("skill.adopt", {
+      code: "LZ-EXTENSION-STALE",
+      message: "extension revision changed; refresh and preview again",
+    });
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 1 into library" }),
+    );
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("LZ-EXTENSION-STALE");
+    expect(alert).toHaveTextContent("try once more");
+    await waitFor(() => expect(bridge.callsTo("skill.list")).toHaveLength(2));
+  });
+
+  test("more than 256 skills go in sequential calls on the new revision and stop at a failure", async () => {
+    const inventory = Array.from({ length: 300 }, (_, index) =>
+      place(`skill-${String(index).padStart(3, "0")}`, "codex", AGENTS),
+    );
+    const bridge = computerBridge(inventory);
+    bridge.on("skill.adopt", adoptOutcome);
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 300 into library" }),
+    );
+    expect(
+      await within(dialog).findByText("Brought 300 skills into the library."),
+    ).toBeInTheDocument();
+    const calls = bridge.callsTo("skill.adopt") as {
+      items: { name: string }[];
+      expectedRevision: number;
+    }[];
+    expect(calls.map((call) => call.items.length)).toEqual([256, 44]);
+    expect(calls.map((call) => call.expectedRevision)).toEqual([7, 8]);
+    expect(calls[1]!.items[0]!.name).toBe("skill-256");
+  });
+
+  test("a failure in a later call stops the rest and says how many went in", async () => {
+    const inventory = Array.from({ length: 300 }, (_, index) =>
+      place(`skill-${String(index).padStart(3, "0")}`, "codex", AGENTS),
+    );
+    const bridge = computerBridge(inventory);
+    let count = 0;
+    bridge.on("skill.adopt", (params: unknown) => {
+      count += 1;
+      if (count === 2)
+        throw {
+          code: "LZ-EXTENSION-IO",
+          message: "extension filesystem operation failed",
+        };
+      return adoptOutcome(params);
+    });
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 300 into library" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "256 of 300 were brought in before it stopped.",
+      ),
+    ).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("LZ-EXTENSION-IO");
+    expect(bridge.callsTo("skill.adopt")).toHaveLength(2);
+  });
+
+  test("a rolled-back adoption is not shown as success", async () => {
+    const bridge = computerBridge([place("alpha", "codex", AGENTS)]);
+    bridge.on("skill.adopt", () => skillOutcome("skill.adopt", "rolled-back"));
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 1 into library" }),
+    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Rolled back. Nothing was changed.",
+    );
+    expect(dialog).not.toHaveTextContent("Brought 1 skill");
+  });
+});
+
+describe("Library skills in shared folders", () => {
+  const shared = () =>
+    skillList({
+      library: [librarySkill("shared-skill"), librarySkill("other-skill")],
+      exposures: [
+        skillExposure("shared-skill", "codex", {
+          path: `${AGENTS}\\shared-skill`,
+          shared: true,
+        }),
+      ],
+      inventory: [
+        place("shared-skill", "codex", AGENTS, `${EXT_HOME}\\lib`, {
+          managed: true,
+          alsoVisibleTo: [personal("github-copilot")],
+        }),
+        place("shared-skill", "github-copilot", AGENTS, `${EXT_HOME}\\lib`, {
+          managed: true,
+          alsoVisibleTo: [personal("codex")],
+        }),
+      ],
+    });
+
+  test("a shared harness is on, cannot be switched alone and names the folder", async () => {
+    const bridge = skillBridge();
+    bridge.on("skill.list", () => shared());
+    bridge.on("skill.unexpose", () => skillOutcome("skill.unexpose"));
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const copilot = await screen.findByRole("button", {
+      name: "GitHub Copilot for shared-skill",
+    });
+    const codex = screen.getByRole("button", {
+      name: "Codex for shared-skill",
+    });
+    for (const toggle of [codex, copilot]) {
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
+      expect(toggle).toHaveAttribute("aria-disabled", "true");
+      expect(toggle).toHaveAttribute(
+        "title",
+        expect.stringContaining(
+          "~/.agents/skills, which Codex and GitHub Copilot all read",
+        ),
+      );
+    }
+    await user.click(copilot);
+    await user.click(codex);
+    expect(bridge.callsTo("skill.unexpose")).toHaveLength(0);
+    // The other harnesses still switch alone, and "Also visible to" does not repeat it.
+    expect(
+      screen.getByRole("button", { name: "Claude Code for shared-skill" }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText(/Also visible to/)).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "More for shared-skill" }),
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: "Remove from shared folder" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove shared-skill from the shared folder",
+    });
+    expect(dialog).toHaveTextContent("Codex");
+    expect(dialog).toHaveTextContent("GitHub Copilot");
+    expect(bridge.callsTo("skill.unexpose")).toHaveLength(0);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove from shared folder" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("skill.unexpose")[0]).toEqual({
+        name: "shared-skill",
+        providers: ["codex"],
+        expectedRevision: 7,
+      }),
+    );
+  });
+
+  test("Show in turns a harness on for each chosen skill with the fresh revision", async () => {
+    const bridge = skillBridge();
+    bridge.on("skill.list", () =>
+      skillList({
+        library: ["a-skill", "b-skill", "c-skill"].map((name) =>
+          librarySkill(name),
+        ),
+        exposures: [],
+        inventory: [],
+      }),
+    );
+    bridge.on("skill.expose", (params: unknown) => ({
+      ...skillOutcome("skill.expose"),
+      revision: (params as { expectedRevision: number }).expectedRevision + 1,
+    }));
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select a-skill" }),
+    );
+    await user.click(screen.getByRole("checkbox", { name: "Select c-skill" }));
+    await user.click(
+      screen.getByRole("button", { name: "Show selected in Codex" }),
+    );
+    expect(
+      await screen.findByText("Showed 2 skills in Codex."),
+    ).toBeInTheDocument();
+    expect(bridge.callsTo("skill.expose")).toEqual([
+      {
+        name: "a-skill",
+        providers: ["codex"],
+        mode: "link",
+        expectedRevision: 7,
+      },
+      {
+        name: "c-skill",
+        providers: ["codex"],
+        mode: "link",
+        expectedRevision: 8,
+      },
+    ]);
+  });
+
+  test("Show in stops at the first failure and counts what was done", async () => {
+    const bridge = skillBridge();
+    bridge.on("skill.list", () =>
+      skillList({
+        library: ["a-skill", "b-skill", "c-skill"].map((name) =>
+          librarySkill(name),
+        ),
+        exposures: [],
+        inventory: [],
+      }),
+    );
+    let count = 0;
+    bridge.on("skill.expose", (params: unknown) => {
+      count += 1;
+      if (count === 2)
+        throw {
+          code: "LZ-EXTENSION-IO",
+          message: "extension filesystem operation failed",
+        };
+      return {
+        ...skillOutcome("skill.expose"),
+        revision: (params as { expectedRevision: number }).expectedRevision + 1,
+      };
+    });
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    await user.click(await screen.findByRole("button", { name: "Select all" }));
+    await user.click(
+      screen.getByRole("button", { name: "Show selected in OpenCode" }),
+    );
+    expect(
+      await screen.findByText("Showed 1 of 3 in OpenCode before it stopped."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("LZ-EXTENSION-IO");
+    expect(bridge.callsTo("skill.expose")).toHaveLength(2);
   });
 });
 

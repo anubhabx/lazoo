@@ -97,6 +97,9 @@ export function inventoryEntry(
     enabled: null,
     duplicate: false,
     alsoVisibleTo: [],
+    adoptable: !overrides.managed,
+    origin: "personal",
+    modifiedAt: "2026-11-02T10:00:00Z",
     ...overrides,
   };
 }
@@ -165,7 +168,7 @@ export function skillList(
         alsoVisibleTo: [personal("claude-code")],
       }),
       inventoryEntry("pdf-forms", "claude-code"),
-      inventoryEntry("pdf-forms", "codex", { duplicate: true }),
+      inventoryEntry("pdf-forms", "codex"),
     ],
     problems: [],
     pending: null,

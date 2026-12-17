@@ -32,6 +32,7 @@
     "allow-voice-overlay",
     "allow-voice-open-microphone-settings",
     "allow-workflows-load",
-    "allow-workflows-save"
+    "allow-workflows-save",
+    "allow-pick-folder"
   ]
 }

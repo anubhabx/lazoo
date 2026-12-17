@@ -3,6 +3,7 @@
 // plugin action visibly change what the pages show.
 
 import {
+  EXT_HOME,
   PREVIEW_ID,
   inventoryEntry,
   librarySkill,
@@ -25,6 +26,7 @@ import type {
   PluginRecord,
   PluginTargetState,
   SkillExposure,
+  SkillInventoryEntry,
   SkillPreview,
 } from "./protocol";
 
@@ -37,12 +39,139 @@ function fail(code: string, message: string): never {
   throw { code, message };
 }
 
+const AGENTS = `${EXT_HOME}\\.agents\\skills`;
+const CLAUDE = `${EXT_HOME}\\.claude\\skills`;
+/** Who reads each personal skills folder. */
+const READERS: Record<string, string[]> = {
+  [AGENTS]: ["codex", "github-copilot", "antigravity"],
+  [CLAUDE]: ["claude-code", "opencode"],
+};
+
+/**
+ * What a long-time user's machine looks like: most skills live once in
+ * `~/.agents/skills` with a junction in `~/.claude/skills`, two names have
+ * copies that differ, one has an identical second copy, and some belong to the
+ * harness itself.
+ */
+function computerInventory(): SkillInventoryEntry[] {
+  const found: SkillInventoryEntry[] = [];
+  function add(
+    name: string,
+    root: string,
+    kind: SkillInventoryEntry["kind"],
+    canonical: string,
+    extra: Partial<SkillInventoryEntry> = {},
+  ) {
+    const readers = READERS[root] ?? [extra.provider ?? "codex"];
+    for (const provider of readers)
+      found.push(
+        inventoryEntry(name, provider, {
+          path: `${root}\\${name}`,
+          canonicalPath: canonical,
+          kind,
+          alsoVisibleTo: readers
+            .filter((other) => other !== provider)
+            .map(personal),
+          ...extra,
+        }),
+      );
+  }
+  const linked = [
+    "api-design",
+    "brainstorming",
+    "code-review-checklist",
+    "database-migrations",
+    "debugging",
+    "docker-compose",
+    "e2e-testing",
+    "frontend-design",
+    "git-worktrees",
+    "graphql-schema",
+    "incident-review",
+    "k8s-manifests",
+    "lint-fixes",
+    "logging-practices",
+    "openapi-docs",
+    "performance-profiling",
+    "pr-descriptions",
+    "refactoring",
+    "release-notes",
+    "rust-errors",
+    "security-review",
+    "sql-tuning",
+    "tailwind-patterns",
+    "test-driven-development",
+  ];
+  linked.forEach((name, index) => {
+    const real = `${AGENTS}\\${name}`;
+    const stamp = {
+      modifiedAt: `2026-0${(index % 9) + 1}-1${index % 9}T09:00:00Z`,
+    };
+    add(name, AGENTS, "real-dir", real, stamp);
+    add(name, CLAUDE, "link", real, stamp);
+  });
+  // Two names whose copies differ: the one in Claude's folder is newer.
+  for (const name of ["pdf-forms", "data-viz"]) {
+    add(name, AGENTS, "real-dir", `${AGENTS}\\${name}`, {
+      checksum: `sha256:${name}-old`,
+      fileCount: 3,
+      bytes: 4_200,
+      modifiedAt: "2026-08-03T09:00:00Z",
+    });
+    add(name, CLAUDE, "real-dir", `${CLAUDE}\\${name}`, {
+      checksum: `sha256:${name}-new`,
+      fileCount: 5,
+      bytes: 9_800,
+      modifiedAt: "2026-11-21T16:30:00Z",
+    });
+  }
+  // The same content in two folders: separate copies, nothing to choose.
+  add("commit-style", AGENTS, "real-dir", `${AGENTS}\\commit-style`);
+  add("commit-style", CLAUDE, "real-dir", `${CLAUDE}\\commit-style`);
+  for (const name of ["imagegen", "skill-creator", "skill-installer"])
+    add(
+      name,
+      `${EXT_HOME}\\.codex\\skills\\.system`,
+      "real-dir",
+      `${EXT_HOME}\\.codex\\skills\\.system\\${name}`,
+      {
+        provider: "codex",
+        origin: "harness",
+        adoptable: false,
+      },
+    );
+  for (const name of [
+    "doc-coauthoring",
+    "brand-guidelines",
+    "slack-gif-creator",
+  ])
+    add(name, `${CLAUDE}\\synced`, "real-dir", `${CLAUDE}\\synced\\${name}`, {
+      provider: "claude-code",
+      origin: "synced",
+      adoptable: false,
+    });
+  for (const name of ["using-superpowers", "writing-plans"])
+    add(
+      name,
+      `${AGENTS}\\superpowers\\skills`,
+      "real-dir",
+      `${AGENTS}\\superpowers\\skills\\${name}`,
+      {
+        provider: "codex",
+        origin: "collection",
+        adoptable: false,
+      },
+    );
+  return found;
+}
+
 export function createExtensionHandlers(
   emit: (eventType: string) => void,
 ): Record<string, Handler> {
   let revision = 7;
   let library: LibrarySkill[] = skillList().library;
   let exposures: SkillExposure[] = skillList().exposures;
+  let computer = computerInventory();
   const skillPreviews = new Map<string, SkillPreview>();
   const pluginPreviews = new Map<string, PluginPreview>();
   const plugins = new Map<
@@ -102,9 +231,7 @@ export function createExtensionHandlers(
             managed: true,
           }),
         ),
-        ...base.inventory.filter(
-          (entry) => !entry.managed && entry.name !== "code-review",
-        ),
+        ...computer,
       ],
     };
   }
@@ -402,10 +529,22 @@ export function createExtensionHandlers(
     "skill.unexpose": (params) => {
       checkRevision(params.expectedRevision);
       const providers = params.providers as string[];
+      // A link in a shared folder goes for every harness that reads it.
+      const shared = exposures
+        .filter(
+          (entry) =>
+            entry.name === params.name &&
+            entry.shared &&
+            providers.includes(entry.target.provider),
+        )
+        .map((entry) => entry.path);
       exposures = exposures.filter(
         (entry) =>
           entry.name !== params.name ||
-          !providers.includes(entry.target.provider),
+          !(
+            providers.includes(entry.target.provider) ||
+            shared.includes(entry.path)
+          ),
       );
       finish("skill");
       return {
@@ -414,6 +553,70 @@ export function createExtensionHandlers(
         library,
         exposures,
       };
+    },
+    "skill.adopt": (params) => {
+      checkRevision(params.expectedRevision);
+      const items = params.items as {
+        name: string;
+        path: string;
+        checksum: string;
+      }[];
+      if (!items?.length || items.length > 256)
+        fail("LZ-INVALID-PARAMS", "invalid extension parameters");
+      for (const item of items) {
+        const kept = computer.find(
+          (entry) =>
+            entry.name === item.name && entry.canonicalPath === item.path,
+        );
+        if (!kept || kept.checksum !== item.checksum)
+          fail(
+            "LZ-EXTENSION-DRIFT",
+            "a skill changed since it was listed; refresh and try again",
+          );
+      }
+      for (const item of items) {
+        const entries = computer.filter((entry) => entry.name === item.name);
+        const kept = entries.find(
+          (entry) => entry.canonicalPath === item.path,
+        )!;
+        library = [
+          ...library.filter((skill) => skill.name !== item.name),
+          {
+            ...librarySkill(item.name),
+            description: kept.description,
+            checksum: kept.checksum ?? "",
+            fileCount: kept.fileCount ?? 3,
+            bytes: kept.bytes ?? 4096,
+            source: {
+              source: item.path,
+              sourceKind: "local" as const,
+              gitRef: null,
+            },
+            resolvedRevision: null,
+          },
+        ].sort((a, b) => a.name.localeCompare(b.name));
+        // Every harness that saw the skill keeps seeing it, now through a link.
+        for (const entry of entries)
+          if (
+            !exposures.some(
+              (other) =>
+                other.name === item.name &&
+                other.target.provider === entry.provider,
+            )
+          )
+            exposures.push(
+              skillExposure(item.name, entry.provider, {
+                path: entry.path,
+                checksum: kept.checksum ?? "",
+                shared:
+                  entry.path.startsWith(AGENTS) ||
+                  entry.provider === "opencode",
+              }),
+            );
+        computer = computer.filter((entry) => entry.name !== item.name);
+      }
+      finish("skill");
+      return { revision, outcome: outcome("skill.adopt"), library, exposures };
     },
     "skill.remove": (params) => {
       checkRevision(params.expectedRevision);

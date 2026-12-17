@@ -1,131 +1,116 @@
 import { ArrowDown, ArrowUp, Ellipsis } from "lucide-react";
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type FormEvent,
-} from "react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 
+import { AddAccountDialog, SignInDialog } from "../components/AddAccountDialog";
+import { ModelPicker } from "../components/ModelPicker";
 import {
+  Badge,
   Button,
   Dialog,
-  Field,
   Empty,
+  Field,
   Menu,
   Page,
   PageHeader,
   Section,
   Segmented,
+  Switch,
   TableSkeleton,
 } from "../components/primitives";
-import { useAppState, useStore, useTerminals } from "../lib/context";
+import {
+  ACCOUNT_PROVIDERS,
+  orderedAccounts,
+  planLabel,
+  policyFor,
+  windowLabel,
+  windowPercent,
+} from "../lib/accounts";
+import { useAppState, useBridge, useStore } from "../lib/context";
 import type {
   AccountUsageBucket,
   AccountUsageResult,
   ProviderAccountPolicy,
   ProviderAccountRecord,
-  ProviderAccountSpec,
   ProviderAccountsSnapshot,
   TerminalRecord,
   UsageWindow,
   Uuid,
 } from "../lib/protocol";
+import {
+  describeProvider,
+  useProviderDescription,
+} from "../lib/useProviderDescription";
 import { Failure, useRead } from "../lib/useRead";
 import { providerLabel, untilTime } from "../lib/util";
 
-export const ACCOUNT_PROVIDERS = [
-  "codex",
-  "claude-code",
-  "github-copilot",
-  "opencode",
-  "antigravity",
-];
 const POOL_PROVIDERS = new Set(["codex", "claude-code", "opencode"]);
 const RESERVES = [null, 10, 20, 30, 50, 75];
-const uuid = () => crypto.randomUUID();
 
-const MODE_HELP: Record<ProviderAccountPolicy["mode"], string> = {
-  inherited:
-    "New sessions use the harness's own login. Lazoo does not choose an account.",
-  balanced: "New sessions go to the least-used eligible account.",
-  priority:
-    "New sessions use the first eligible account in order. The next one is used only when it is exhausted, cooling down or past its reserve.",
-  pinned: "Every new session uses one account.",
-  "api-pool":
-    "Sessions route API requests through Lazoo's local proxy across eligible keys.",
-};
-
-export function windowLabel(window: UsageWindow): string {
-  const minutes = window.windowMinutes;
-  if (window.kind === "five-hour" || minutes === 300) return "5h";
-  if (window.kind === "weekly" || minutes === 10080) return "Week";
-  if (window.kind === "requests") return "Requests";
-  if (window.kind === "tokens") return "Tokens";
-  if (minutes && minutes % 1440 === 0) return `${minutes / 1440}d`;
-  if (minutes && minutes % 60 === 0) return `${minutes / 60}h`;
-  return window.kind;
-}
-
-export function windowPercent(window: UsageWindow): number | null {
-  if (window.usedPercent !== null) return window.usedPercent;
-  if (window.limit && window.remaining !== null)
-    return Math.max(0, 100 - (window.remaining / window.limit) * 100);
-  return null;
-}
-
-function policyFor(
-  snapshot: ProviderAccountsSnapshot | null,
-  provider: string,
-): ProviderAccountPolicy {
-  return (
-    snapshot?.policies.find((policy) => policy.provider === provider) ?? {
-      provider,
-      mode: "inherited",
-      accountId: null,
-      revision: 0,
-      order: [],
-    }
-  );
-}
-
-/** Accounts in routing order: the policy order first, then by creation. */
-export function orderedAccounts(
-  accounts: ProviderAccountRecord[],
-  policy: ProviderAccountPolicy,
-): ProviderAccountRecord[] {
-  const rank = new Map((policy.order ?? []).map((id, index) => [id, index]));
-  return [...accounts].sort((a, b) => {
-    const ra = rank.get(a.spec.id) ?? Number.MAX_SAFE_INTEGER;
-    const rb = rank.get(b.spec.id) ?? Number.MAX_SAFE_INTEGER;
-    if (ra !== rb) return ra - rb;
-    return (a.createdAt ?? a.updatedAt).localeCompare(
-      b.createdAt ?? b.updatedAt,
-    );
-  });
-}
-
-function accountState(account: ProviderAccountRecord): {
+type Mode = ProviderAccountPolicy["mode"];
+type Description = ReturnType<typeof useProviderDescription>;
+interface Status {
   word: string;
-  tone: string;
-} {
-  if (!account.spec.enabled) return { word: "Disabled", tone: "dormant" };
-  if (account.exhaustedUntil && Date.parse(account.exhaustedUntil) > Date.now())
-    return {
-      word: `Exhausted until ${untilTime(account.exhaustedUntil)}`,
-      tone: "failed",
-    };
-  if (account.cooldownUntil * 1000 > Date.now())
-    return { word: "Cooling down", tone: "blocked" };
-  if (account.spec.credentialKind === "api-key" && !account.hasSecret)
-    return { word: "Key needed", tone: "blocked" };
-  return { word: "Ready", tone: "healthy" };
+  detail?: string;
+  tone: "healthy" | "blocked" | "failed" | "dormant";
+}
+
+function list(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/** One plain status: what Lazoo knows about the account first, then what the harness says. */
+function statusOf(
+  description: Description,
+  account: ProviderAccountRecord | null,
+): Status {
+  if (account) {
+    if (!account.spec.enabled) return { word: "Disabled", tone: "dormant" };
+    if (
+      account.exhaustedUntil &&
+      Date.parse(account.exhaustedUntil) > Date.now()
+    )
+      return {
+        word: `Out of room until ${untilTime(account.exhaustedUntil)}`,
+        tone: "failed",
+      };
+    if (account.cooldownUntil * 1000 > Date.now())
+      return { word: "Cooling down", tone: "blocked" };
+    if (account.spec.credentialKind === "api-key" && !account.hasSecret)
+      return { word: "Key needed", tone: "blocked" };
+  }
+  const identity = description.data?.identity;
+  if (!identity)
+    return description.loading
+      ? { word: "Checking…", tone: "dormant" }
+      : {
+          word: "Can't check right now",
+          detail: description.error?.message,
+          tone: "dormant",
+        };
+  switch (identity.state) {
+    case "signed-in":
+      return { word: "Signed in", tone: "healthy" };
+    case "signed-out":
+      return { word: "Not signed in", tone: "blocked" };
+    case "action-needed":
+      return {
+        word: "Needs attention",
+        detail: identity.detail ?? undefined,
+        tone: "blocked",
+      };
+    default:
+      return {
+        word: "Can't tell",
+        detail: identity.detail ?? "This harness does not report it.",
+        tone: "dormant",
+      };
+  }
 }
 
 export function AccountsPage() {
   const store = useStore();
+  const bridge = useBridge();
   const accounts = useRead<ProviderAccountsSnapshot>("provider.accounts.list");
   const snapshot = accounts.data;
   const visible = useMemo(
@@ -141,36 +126,36 @@ export function AccountsPage() {
     ACCOUNT_PROVIDERS[0]!;
   const [adding, setAdding] = useState(false);
   const [verifying, setVerifying] = useState(false);
-  const [login, setLogin] = useState<TerminalRecord | null>(null);
+  const [signIn, setSignIn] = useState<{
+    account: ProviderAccountRecord;
+    terminal: TerminalRecord;
+  } | null>(null);
 
   const policy = policyFor(snapshot, current);
+  const mode = policy.mode;
   const members = orderedAccounts(
     visible.filter((account) => account.spec.provider === current),
     policy,
   );
+  const enabled = members.filter((account) => account.spec.enabled);
+  const label = providerLabel(current);
+  // A radio only where it tells the truth: one login stays in use. In a
+  // rotation or a pool nobody is "the" account, so rows say their part instead.
+  const radios = mode === "inherited" || mode === "pinned";
+  const rotation = mode === "priority" || mode === "balanced";
+  const taking = list(enabled.map((account) => account.spec.label));
 
   async function setPolicy(
-    mode: ProviderAccountPolicy["mode"],
-    accountId: string | null,
+    next: Mode,
+    accountId: Uuid | null,
     order: Uuid[] = policy.order ?? [],
   ) {
-    const eligible = members.filter((account) => account.spec.enabled);
-    const pinned =
-      mode === "pinned" ? (accountId ?? eligible[0]?.spec.id ?? null) : null;
-    if (mode === "pinned" && !pinned) {
-      store.toast({
-        tone: "error",
-        title: "No enabled account",
-        detail: "Add or enable an account before pinning new sessions.",
-      });
-      return;
-    }
     const result = await store.mutate(
       "provider.accounts.policy",
       {
         provider: current,
-        mode,
-        accountId: pinned,
+        mode: next,
+        accountId: next === "pinned" ? accountId : null,
         order,
         revision: policy.revision,
       },
@@ -179,33 +164,98 @@ export function AccountsPage() {
     if (result) accounts.reload();
   }
 
+  function runsOut(value: "stay" | "priority" | "balanced") {
+    const order = members.map((account) => account.spec.id);
+    if (value === "stay")
+      void setPolicy("pinned", enabled[0]?.spec.id ?? null, order);
+    else void setPolicy(value, null, order);
+  }
+
   function move(account: ProviderAccountRecord, offset: number) {
     const ids = members.map((member) => member.spec.id);
     const from = ids.indexOf(account.spec.id);
     const to = from + offset;
     if (to < 0 || to >= ids.length) return;
     [ids[from], ids[to]] = [ids[to]!, ids[from]!];
-    void setPolicy(policy.mode, policy.accountId, ids);
+    void setPolicy(mode, policy.accountId, ids);
   }
 
-  const ordered = policy.mode === "priority";
+  function refreshAll() {
+    void describeProvider(bridge, current, null, true);
+    for (const account of members)
+      void describeProvider(bridge, current, account.spec.id, true);
+  }
+
+  const leadOf = (account: ProviderAccountRecord): ReactNode => {
+    const name = account.spec.label;
+    if (!account.spec.enabled) return <span className="account__tag">Off</span>;
+    if (radios)
+      return (
+        <input
+          type="radio"
+          name={`use-${current}`}
+          aria-label={`Use ${name} for new sessions`}
+          checked={mode === "pinned" && policy.accountId === account.spec.id}
+          onChange={() => void setPolicy("pinned", account.spec.id)}
+        />
+      );
+    if (mode === "priority") {
+      const place = enabled.indexOf(account) + 1;
+      const index = members.indexOf(account);
+      return (
+        <>
+          <span className="account__rank" title={`Number ${place} in line`}>
+            {place}
+          </span>
+          <Button
+            variant="ghost"
+            icon
+            aria-label={`Move ${name} up`}
+            disabled={index === 0}
+            onClick={() => move(account, -1)}
+          >
+            <ArrowUp size={12} aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            icon
+            aria-label={`Move ${name} down`}
+            disabled={index === members.length - 1}
+            onClick={() => move(account, 1)}
+          >
+            <ArrowDown size={12} aria-hidden="true" />
+          </Button>
+        </>
+      );
+    }
+    if (mode === "api-pool")
+      return (
+        <span className="account__tag">
+          {account.spec.credentialKind === "api-key" ? "Pooled" : "Not pooled"}
+        </span>
+      );
+    return <span className="account__tag">Shared</span>;
+  };
+
+  const explain =
+    mode === "priority"
+      ? `New sessions use the first account in the list that has room, then the next. ${taking} ${enabled.length === 1 ? "takes" : "take"} part; this computer's login does not.`
+      : mode === "balanced"
+        ? `New sessions go to whichever account has been used least. ${taking} ${enabled.length === 1 ? "takes" : "take"} part; this computer's login does not.`
+        : "New sessions stay on the account chosen above, even if it hits a limit.";
 
   return (
     <Page wide>
       <PageHeader
         title="Accounts"
-        description="Which account pays for each agent, and how close it is to its limit. Secrets are protected by Windows for this user and never shown again."
+        description="Which login new agent sessions start with. Sessions that are already running keep theirs."
         actions={
           <Button variant="primary" onClick={() => setAdding(true)}>
-            New account
+            Add account
           </Button>
         }
         meta={
-          <div
-            className="harness-tabs"
-            role="tablist"
-            aria-label="Routing provider"
-          >
+          <div className="harness-tabs" role="tablist" aria-label="Harness">
             {ACCOUNT_PROVIDERS.map((entry) => (
               <button
                 key={entry}
@@ -231,114 +281,175 @@ export function AccountsPage() {
       />
       <Failure error={accounts.error} />
 
-      <Section label="Routing">
-        <div className="routing">
-          <Field label="New sessions" htmlFor="routing-mode">
-            <select
-              id="routing-mode"
-              className="select"
-              value={policy.mode}
-              onChange={(event) =>
-                void setPolicy(
-                  event.target.value as ProviderAccountPolicy["mode"],
-                  event.target.value === "pinned"
-                    ? (policy.accountId ?? null)
-                    : null,
-                )
-              }
-            >
-              <option value="inherited">
-                Use the harness&apos;s own login
-              </option>
-              <option value="priority" disabled={!members.length}>
-                Use in order
-              </option>
-              <option value="balanced" disabled={!members.length}>
-                Balance accounts
-              </option>
-              <option value="pinned" disabled={!members.length}>
-                Pin one account
-              </option>
-              {POOL_PROVIDERS.has(current) ? (
-                <option value="api-pool">Pool API keys</option>
-              ) : null}
-            </select>
-          </Field>
-          {policy.mode === "pinned" ? (
-            <Field label="Pinned account" htmlFor="routing-account">
+      <Section label="Accounts list">
+        {mode === "api-pool" ? (
+          <p className="meta">
+            New sessions share your API keys through Lazoo&apos;s local proxy.
+            Turn off Pool API keys under Advanced to choose an account.
+          </p>
+        ) : null}
+        <div
+          className="accounts"
+          role={radios ? "radiogroup" : "list"}
+          aria-label={`${label} accounts`}
+        >
+          <ComputerRow
+            provider={current}
+            listed={!radios}
+            lead={
+              radios ? (
+                <input
+                  type="radio"
+                  name={`use-${current}`}
+                  aria-label={`Use this computer's ${label} login for new sessions`}
+                  checked={mode === "inherited"}
+                  onChange={() => void setPolicy("inherited", null)}
+                />
+              ) : (
+                <span className="account__tag">Not used</span>
+              )
+            }
+            action={
+              radios ? null : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Use this computer's ${label} login for new sessions`}
+                  onClick={() => void setPolicy("inherited", null)}
+                >
+                  Use
+                </Button>
+              )
+            }
+          />
+          {members.map((account) => (
+            <AccountRow
+              key={account.spec.id}
+              account={account}
+              listed={!radios}
+              lead={leadOf(account)}
+              onSignIn={(terminal) => setSignIn({ account, terminal })}
+              reload={accounts.reload}
+            />
+          ))}
+        </div>
+        {!snapshot && !accounts.error ? <TableSkeleton rows={2} /> : null}
+        {snapshot && !members.length ? (
+          <p className="meta">
+            Add another account and Lazoo can switch to it when this one runs
+            out.
+          </p>
+        ) : null}
+
+        {enabled.length >= 2 && mode !== "api-pool" ? (
+          <div className="runs-out">
+            <Field label="When it runs out" htmlFor="runs-out">
               <select
-                id="routing-account"
+                id="runs-out"
                 className="select"
-                value={policy.accountId ?? ""}
+                value={rotation ? mode : "stay"}
                 onChange={(event) =>
-                  void setPolicy("pinned", event.target.value || null)
+                  runsOut(
+                    event.target.value as "stay" | "priority" | "balanced",
+                  )
                 }
               >
-                {members
-                  .filter((account) => account.spec.enabled)
-                  .map((account) => (
-                    <option key={account.spec.id} value={account.spec.id}>
-                      {account.spec.label}
-                    </option>
-                  ))}
+                <option value="stay">Stay on this account</option>
+                <option value="priority">Switch to the next account</option>
+                <option value="balanced">Spread work across accounts</option>
               </select>
             </Field>
-          ) : null}
-          <span className="spacer" />
-          <Button onClick={() => setVerifying(true)}>Verify routing</Button>
-        </div>
-        <p className="meta">
-          {MODE_HELP[policy.mode]} Changes apply to new sessions; running and
-          resumed sessions keep their account.
-        </p>
+            <p className="meta">{explain}</p>
+          </div>
+        ) : null}
       </Section>
 
-      <Section
-        label="Accounts list"
-        title={`${providerLabel(current)} accounts`}
-        description={ordered ? "In routing order" : undefined}
-      >
-        {members.length ? (
-          <div
-            className="accounts"
-            role="list"
-            aria-label={`${providerLabel(current)} accounts`}
-          >
-            {members.map((account, index) => (
-              <AccountRow
-                key={account.spec.id}
-                account={account}
-                position={ordered ? index + 1 : null}
-                first={index === 0}
-                last={index === members.length - 1}
-                onMove={(offset) => move(account, offset)}
-                onLogin={setLogin}
-                reload={accounts.reload}
+      <details className="advanced">
+        <summary>Advanced</summary>
+        <div className="advanced__body">
+          {POOL_PROVIDERS.has(current) ? (
+            <div className="advanced__row">
+              <div>
+                <strong>Pool API keys</strong>
+                <p className="meta">
+                  Share requests across your API keys through a local proxy on
+                  this computer. Subscription sign-ins are not pooled.
+                </p>
+              </div>
+              <Switch
+                label="Pool API keys"
+                checked={mode === "api-pool"}
+                disabled={
+                  mode !== "api-pool" &&
+                  !enabled.some(
+                    (account) => account.spec.credentialKind === "api-key",
+                  )
+                }
+                onChange={(on) =>
+                  void setPolicy(on ? "api-pool" : "inherited", null)
+                }
               />
-            ))}
+            </div>
+          ) : null}
+          <div className="advanced__block">
+            <strong>Keep some for yourself</strong>
+            <p className="meta">
+              New sessions skip an account once it is within this share of its
+              limit. It works only where the harness reports usage.
+            </p>
+            {members.length ? (
+              members.map((account) => (
+                <ReserveRow
+                  key={account.spec.id}
+                  account={account}
+                  reload={accounts.reload}
+                />
+              ))
+            ) : (
+              <p className="meta">Add an account to set a reserve.</p>
+            )}
           </div>
-        ) : snapshot ? (
-          <Empty
-            compact
-            title={`No ${providerLabel(current)} accounts`}
-            detail="Sessions use the harness's own login until you add one."
-          />
-        ) : accounts.error ? null : (
-          <TableSkeleton rows={3} />
-        )}
-        <PersonalWindows provider={current} />
-      </Section>
+          <div className="advanced__row">
+            <div>
+              <strong>Test the connection</strong>
+              <p className="meta">
+                Sends one short prompt the way a new session would go. It uses a
+                little of your quota.
+              </p>
+            </div>
+            <Button onClick={() => setVerifying(true)}>
+              Test the connection
+            </Button>
+          </div>
+          <div className="advanced__row">
+            <div>
+              <strong>Refresh account info</strong>
+              <p className="meta">
+                Ask each login again who it is and what it can use.
+              </p>
+            </div>
+            <Button onClick={refreshAll}>Refresh account info</Button>
+          </div>
+        </div>
+      </details>
 
       <UsageSection provider={current} accounts={members} />
 
-      {login ? (
-        <LoginTerminal terminal={login} onClose={() => setLogin(null)} />
+      {signIn ? (
+        <SignInDialog
+          account={signIn.account}
+          terminal={signIn.terminal}
+          onClose={() => {
+            setSignIn(null);
+            accounts.reload();
+          }}
+        />
       ) : null}
       <AddAccountDialog
         open={adding}
         provider={current}
-        onClose={() => setAdding(false)}
         snapshot={snapshot}
+        onClose={() => setAdding(false)}
         reload={accounts.reload}
       />
       <VerifyDialog
@@ -348,17 +459,6 @@ export function AccountsPage() {
         reload={accounts.reload}
       />
     </Page>
-  );
-}
-
-function Windows({ windows }: { windows: UsageWindow[] }) {
-  if (!windows.length) return <span className="meta">not observed</span>;
-  return (
-    <span className="windows">
-      {windows.slice(0, 2).map((window) => (
-        <WindowMeter key={`${window.kind}:${window.source}`} window={window} />
-      ))}
-    </span>
   );
 }
 
@@ -403,29 +503,141 @@ function WindowMeter({
   );
 }
 
+/** One row: who, plan, status, usage, and a lead cell that says how it is used. */
+function Line({
+  lead,
+  name,
+  plan,
+  sub,
+  status,
+  windows,
+  reserve,
+  actions,
+  listed,
+  dimmed,
+  checking,
+  children,
+}: {
+  lead: ReactNode;
+  name: string;
+  plan: string | null;
+  sub: string;
+  status: Status;
+  windows: UsageWindow[];
+  reserve?: number | null;
+  actions: ReactNode;
+  listed: boolean;
+  dimmed?: boolean;
+  checking?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      className="account"
+      role={listed ? "listitem" : undefined}
+      data-enabled={!dimmed}
+      aria-busy={checking || undefined}
+    >
+      <span className="account__lead">{lead}</span>
+      <span className="account__who">
+        <span className="account__label" title={name}>
+          {name}
+          {plan ? <Badge>{plan}</Badge> : null}
+        </span>
+        <span className="account__kind">{sub}</span>
+      </span>
+      <span className="account__state" data-tone={status.tone}>
+        {status.word}
+      </span>
+      <span className="account__windows">
+        {windows.slice(0, 2).map((window) => (
+          <WindowMeter
+            key={`${window.kind}:${window.source}`}
+            window={window}
+            reserve={reserve}
+          />
+        ))}
+      </span>
+      <span className="account__actions">{actions}</span>
+      {status.detail ? (
+        <span className="account__detail">{status.detail}</span>
+      ) : null}
+      {children}
+    </div>
+  );
+}
+
+/** The login already on this computer: always first, never added or removed here. */
+function ComputerRow({
+  provider,
+  listed,
+  lead,
+  action,
+}: {
+  provider: string;
+  listed: boolean;
+  lead: ReactNode;
+  action: ReactNode;
+}) {
+  const description = useProviderDescription(provider);
+  const identity = description.data?.identity;
+  return (
+    <Line
+      lead={lead}
+      listed={listed}
+      name={identity?.email ?? "This computer's login"}
+      plan={planLabel(identity?.plan)}
+      sub={`The ${providerLabel(provider)} login already on this computer`}
+      status={statusOf(description, null)}
+      windows={description.data?.windows ?? []}
+      checking={description.loading}
+      actions={action}
+    />
+  );
+}
+
 function AccountRow({
   account,
-  position,
-  first,
-  last,
-  onMove,
-  onLogin,
+  listed,
+  lead,
+  onSignIn,
   reload,
 }: {
   account: ProviderAccountRecord;
-  position: number | null;
-  first: boolean;
-  last: boolean;
-  onMove: (offset: number) => void;
-  onLogin: (terminal: TerminalRecord) => void;
+  listed: boolean;
+  lead: ReactNode;
+  onSignIn: (terminal: TerminalRecord) => void;
   reload: () => void;
 }) {
   const store = useStore();
   useAppState();
-  const [rotating, setRotating] = useState(false);
-  const [secret, setSecret] = useState("");
-  const state = accountState(account);
+  const description = useProviderDescription(
+    account.spec.provider,
+    account.spec.id,
+  );
+  const [form, setForm] = useState<"rename" | "key" | null>(null);
+  const [text, setText] = useState("");
+  const [removing, setRemoving] = useState(false);
+  const identity = description.data?.identity;
   const label = account.spec.label;
+  const native = account.spec.credentialKind === "native-profile";
+  const name = identity?.email ?? label;
+  const kind = native
+    ? "Subscription"
+    : `API key${account.spec.backendProvider ? ` for ${account.spec.backendProvider}` : ""}`;
+  const sub = [
+    identity?.email && label !== identity.email ? label : null,
+    kind,
+    account.spec.models.length
+      ? `only ${account.spec.models.join(", ")}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const needsSignIn =
+    native &&
+    account.spec.enabled &&
+    (identity?.state === "signed-out" || identity?.state === "action-needed");
 
   async function mutate(
     method: string,
@@ -442,94 +654,189 @@ function AccountRow({
       { id: account.spec.id, expectedRevision: account.revision },
       `account.login:${account.spec.id}:${account.revision}`,
     )) as TerminalRecord | null;
-    if (terminal) onLogin(terminal);
+    if (terminal) onSignIn(terminal);
   }
-  async function rotate() {
-    if (!secret) return;
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!text.trim()) return;
+    const renaming = form === "rename";
     const result = await mutate(
       "provider.accounts.put",
-      { spec: account.spec, expectedRevision: account.revision, secret },
-      `account.rotate:${account.spec.id}:${account.revision}`,
+      {
+        spec: renaming ? { ...account.spec, label: text.trim() } : account.spec,
+        expectedRevision: account.revision,
+        ...(renaming ? {} : { secret: text }),
+      },
+      `account.${renaming ? "rename" : "rotate"}:${account.spec.id}:${account.revision}`,
     );
-    setSecret("");
-    if (result) setRotating(false);
+    // A new key is not kept past the call that carried it.
+    setText("");
+    if (result) setForm(null);
   }
 
-  const native = account.spec.credentialKind === "native-profile";
   return (
-    <div
-      className="account"
-      role="listitem"
-      data-enabled={account.spec.enabled}
+    <Line
+      lead={lead}
+      listed={listed}
+      name={name}
+      plan={planLabel(identity?.plan)}
+      sub={sub}
+      status={statusOf(description, account)}
+      windows={
+        description.data?.windows.length
+          ? description.data.windows
+          : (account.windows ?? [])
+      }
+      reserve={account.reservePercent}
+      dimmed={!account.spec.enabled}
+      checking={description.loading}
+      actions={
+        <>
+          {needsSignIn ? (
+            <Button variant="ghost" onClick={() => void signIn()}>
+              Sign in again
+            </Button>
+          ) : null}
+          <Menu
+            label={`More for ${label}`}
+            items={[
+              ...(native && account.spec.enabled
+                ? [{ label: "Sign in again", onSelect: () => void signIn() }]
+                : []),
+              {
+                label: "Rename",
+                onSelect: () => {
+                  setText(label);
+                  setForm("rename");
+                },
+              },
+              ...(!native
+                ? [
+                    {
+                      label: "Replace key",
+                      onSelect: () => {
+                        setText("");
+                        setForm("key");
+                      },
+                    },
+                  ]
+                : []),
+              {
+                label: account.spec.enabled ? "Disable" : "Enable",
+                onSelect: () =>
+                  void mutate(
+                    "provider.accounts.put",
+                    {
+                      spec: { ...account.spec, enabled: !account.spec.enabled },
+                      expectedRevision: account.revision,
+                    },
+                    `account.toggle:${account.spec.id}:${account.revision}`,
+                  ),
+              },
+              {
+                label: "Remove",
+                danger: true,
+                onSelect: () => setRemoving(true),
+              },
+            ]}
+          >
+            <Ellipsis size={14} aria-hidden="true" />
+          </Menu>
+        </>
+      }
     >
-      <span className="account__order">
-        {position !== null ? (
-          <>
-            <span className="account__rank">{position}</span>
-            <Button
-              variant="ghost"
-              icon
-              aria-label={`Move ${label} up`}
-              disabled={first}
-              onClick={() => onMove(-1)}
-            >
-              <ArrowUp size={12} aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              icon
-              aria-label={`Move ${label} down`}
-              disabled={last}
-              onClick={() => onMove(1)}
-            >
-              <ArrowDown size={12} aria-hidden="true" />
-            </Button>
-          </>
-        ) : null}
-      </span>
-      <span className="account__who">
-        <span className="account__label" title={label}>
-          {label}
-        </span>
-        <span className="account__kind">
-          {native ? "native profile" : "API key"}
-          {account.spec.models.length
-            ? ` · ${account.spec.models.join(", ")}`
-            : ""}
-        </span>
-      </span>
-      <span className="account__state" data-tone={state.tone}>
-        {state.word}
-      </span>
-      <span className="account__windows">
-        {account.windows?.length ? (
-          account.windows
-            .slice(0, 2)
-            .map((window) => (
-              <WindowMeter
-                key={`${window.kind}:${window.source}`}
-                window={window}
-                reserve={account.reservePercent}
-              />
-            ))
-        ) : (
-          <span className="meta">usage not observed</span>
-        )}
-      </span>
-      <span className="account__reserve">
-        <select
-          className="select select--bare"
-          aria-label={`Reserve for ${label}`}
-          title={
-            account.reserveEnforceable
-              ? "Keep this share of the account's window for yourself"
-              : (account.reserveReason ??
-                "This harness does not report usage windows, so a reserve cannot be enforced.")
-          }
-          disabled={!account.reserveEnforceable}
-          value={account.reservePercent ?? ""}
-          onChange={(event) =>
-            void mutate(
+      {form ? (
+        <form
+          className="account__form"
+          onSubmit={(event) => void submit(event)}
+        >
+          <input
+            className="input input--sm"
+            aria-label={
+              form === "rename"
+                ? `New name for ${label}`
+                : `New key for ${label}`
+            }
+            type={form === "rename" ? "text" : "password"}
+            autoComplete={form === "rename" ? "off" : "new-password"}
+            data-autofocus
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+          />
+          <Button type="submit" disabled={!text.trim()}>
+            {form === "rename" ? "Save name" : "Save new key"}
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setForm(null);
+              setText("");
+            }}
+          >
+            Cancel
+          </Button>
+        </form>
+      ) : null}
+      <Dialog
+        open={removing}
+        onClose={() => setRemoving(false)}
+        title={`Remove ${label}?`}
+        description={
+          native
+            ? "New sessions will no longer use it and sessions already running on it cannot be resumed. Its sign-in files stay on this computer."
+            : "New sessions will no longer use it, and its saved key is deleted. Sessions already running on it cannot be resumed."
+        }
+        width={440}
+      >
+        <div className="form-actions">
+          <Button variant="ghost" onClick={() => setRemoving(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              setRemoving(false);
+              void mutate(
+                "provider.accounts.remove",
+                { id: account.spec.id, expectedRevision: account.revision },
+                `account.remove:${account.spec.id}:${account.revision}`,
+              );
+            }}
+          >
+            Remove {label}
+          </Button>
+        </div>
+      </Dialog>
+    </Line>
+  );
+}
+
+function ReserveRow({
+  account,
+  reload,
+}: {
+  account: ProviderAccountRecord;
+  reload: () => void;
+}) {
+  const store = useStore();
+  const label = account.spec.label;
+  return (
+    <div className="advanced__reserve">
+      <span className="truncate">{label}</span>
+      <select
+        className="select select--sm"
+        aria-label={`Reserve for ${label}`}
+        title={
+          account.reserveEnforceable
+            ? "Keep this share of the account's window for yourself"
+            : (account.reserveReason ??
+              "This harness does not report usage windows, so a reserve cannot be enforced.")
+        }
+        disabled={!account.reserveEnforceable}
+        value={account.reservePercent ?? ""}
+        onChange={(event) =>
+          void store
+            .mutate(
               "provider.accounts.preferences",
               {
                 id: account.spec.id,
@@ -540,121 +847,15 @@ function AccountRow({
               },
               `account.reserve:${account.spec.id}:${account.revision}`,
             )
-          }
-        >
-          {RESERVES.map((value) => (
-            <option key={value ?? "none"} value={value ?? ""}>
-              {value === null ? "No reserve" : `Keep ${value}%`}
-            </option>
-          ))}
-        </select>
-      </span>
-      <span className="account__actions">
-        {native && account.spec.enabled ? (
-          <Button variant="ghost" onClick={() => void signIn()}>
-            Sign in
-          </Button>
-        ) : null}
-        {!native ? (
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setRotating(true);
-              setSecret("");
-            }}
-          >
-            Rotate key
-          </Button>
-        ) : null}
-        <Menu
-          label={`More for ${label}`}
-          items={[
-            {
-              label: account.spec.enabled ? "Disable" : "Enable",
-              onSelect: () =>
-                void mutate(
-                  "provider.accounts.put",
-                  {
-                    spec: { ...account.spec, enabled: !account.spec.enabled },
-                    expectedRevision: account.revision,
-                  },
-                  `account.toggle:${account.spec.id}:${account.revision}`,
-                ),
-            },
-            {
-              label: "Remove",
-              danger: true,
-              onSelect: () =>
-                void mutate(
-                  "provider.accounts.remove",
-                  { id: account.spec.id, expectedRevision: account.revision },
-                  `account.remove:${account.spec.id}:${account.revision}`,
-                ),
-            },
-          ]}
-        >
-          <Ellipsis size={14} aria-hidden="true" />
-        </Menu>
-      </span>
-      {rotating ? (
-        <form
-          className="account__rotate"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void rotate();
-          }}
-        >
-          <input
-            className="input input--sm"
-            aria-label={`New secret for ${label}`}
-            type="password"
-            autoComplete="new-password"
-            placeholder="New secret"
-            value={secret}
-            onChange={(event) => setSecret(event.target.value)}
-          />
-          <Button type="submit" disabled={!secret}>
-            Save new key
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setRotating(false);
-              setSecret("");
-            }}
-          >
-            Cancel
-          </Button>
-        </form>
-      ) : null}
-    </div>
-  );
-}
-
-/** The unmanaged personal login's windows, when the harness reports them. */
-function PersonalWindows({ provider }: { provider: string }) {
-  const usage = useRead<AccountUsageResult>(
-    "provider.accounts.usage",
-    { provider, accountId: null, bucket: "day" },
-    [provider],
-  );
-  const windows = (usage.data?.windows ?? []).filter(
-    (window) => window.accountId === null && window.provider === provider,
-  );
-  if (!windows.length) return null;
-  return (
-    <div className="account account--personal" role="note">
-      <span className="account__order" />
-      <span className="account__who">
-        <span className="account__label">Personal login</span>
-        <span className="account__kind">not managed by Lazoo</span>
-      </span>
-      <span className="account__state" />
-      <span className="account__windows">
-        <Windows windows={windows} />
-      </span>
-      <span className="account__reserve" />
-      <span className="account__actions" />
+            .then((result) => result && reload())
+        }
+      >
+        {RESERVES.map((value) => (
+          <option key={value ?? "none"} value={value ?? ""}>
+            {value === null ? "No reserve" : `Keep ${value}%`}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }
@@ -782,11 +983,8 @@ function UsageSection({
       {observed ? (
         <p className="meta">
           {observed.windows
-            ? "Quota windows are reported by the harness."
-            : `Quota windows are not observable${observed.reason ? `: ${observed.reason}` : "."}`}{" "}
-          {observed.tokens
-            ? "Token counts come from the harness's own usage events."
-            : "This harness does not report token counts."}
+            ? `Limits come from ${providerLabel(provider)} itself.`
+            : `${providerLabel(provider)} does not report its limits to Lazoo.`}
         </p>
       ) : null}
     </Section>
@@ -866,13 +1064,13 @@ function VerifyDialog({
       store.toast({
         tone: result.routeVerified ? "info" : "error",
         title: result.routeVerified
-          ? "Routing verified"
-          : "Routing not verified",
+          ? "Connection works"
+          : "Connection not confirmed",
         detail: result.routeVerified
-          ? "The selected route returned a model response."
+          ? "The route new sessions use returned a model response."
           : result.modelAnswered
-            ? "The provider answered, but routing changed or readiness could not be recorded. Refresh and verify again."
-            : "The provider did not return a completed answer. Check sign-in and model access.",
+            ? "The provider answered, but the route changed or the result could not be recorded. Refresh and test again."
+            : "The provider did not return a completed answer. Check the sign-in and model access.",
       });
       onClose();
     }
@@ -882,8 +1080,8 @@ function VerifyDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title={`Verify ${providerLabel(provider)} routing`}
-      description="Sends one short prompt through the current route. It uses model quota. Run it after signing in or changing credentials."
+      title={`Test the ${providerLabel(provider)} connection`}
+      description="Sends one short prompt the way a new session would go. It uses a little of your quota. Run it after signing in or changing accounts."
       width={440}
     >
       <form className="stack" onSubmit={(event) => void verify(event)}>
@@ -892,16 +1090,15 @@ function VerifyDialog({
           htmlFor="account-verification-model"
           hint={
             provider === "opencode"
-              ? "Required for API accounts, as backend/model."
-              : "Optional. Leave empty for the harness default."
+              ? "Required for API keys, as backend/model."
+              : undefined
           }
         >
-          <input
+          <ModelPicker
             id="account-verification-model"
-            className="input mono-input"
+            provider={provider}
             value={model}
-            data-autofocus
-            onChange={(event) => setModel(event.target.value)}
+            onChange={setModel}
           />
         </Field>
         <div className="form-actions">
@@ -914,310 +1111,5 @@ function VerifyDialog({
         </div>
       </form>
     </Dialog>
-  );
-}
-
-function AddAccountDialog({
-  open,
-  provider,
-  onClose,
-  snapshot,
-  reload,
-}: {
-  open: boolean;
-  provider: string;
-  onClose: () => void;
-  snapshot: ProviderAccountsSnapshot | null;
-  reload: () => void;
-}) {
-  const store = useStore();
-  const [form, setForm] = useState({
-    provider,
-    label: "",
-    kind: "native-profile" as "native-profile" | "api-key",
-    secret: "",
-    backendProvider: "",
-    baseUrl: "",
-    models: "",
-  });
-  const [draftId, setDraftId] = useState(uuid);
-  const api = form.kind === "api-key";
-  useEffect(() => {
-    if (open) setForm((value) => ({ ...value, provider }));
-  }, [open, provider]);
-  useEffect(() => {
-    if (!snapshot?.accounts.some((account) => account.spec.id === draftId))
-      return;
-    // A lost response may still have committed. Reconcile its durable ID before
-    // the next submission so it cannot create a second copy of the draft.
-    setDraftId(uuid());
-    setForm((value) => ({ ...value, label: "", secret: "", models: "" }));
-  }, [draftId, snapshot]);
-
-  const defaults = (name: string) =>
-    name === "codex"
-      ? { env: "OPENAI_API_KEY", protocol: "responses" }
-      : name === "claude-code"
-        ? { env: "ANTHROPIC_API_KEY", protocol: "anthropic" }
-        : name === "github-copilot"
-          ? { env: "COPILOT_GITHUB_TOKEN", protocol: null }
-          : form.backendProvider.trim() === "anthropic"
-            ? { env: "ANTHROPIC_API_KEY", protocol: "anthropic" }
-            : form.backendProvider.trim() === "openai"
-              ? { env: "OPENAI_API_KEY", protocol: "responses" }
-              : form.backendProvider.trim() === "google"
-                ? { env: "GOOGLE_GENERATIVE_AI_API_KEY", protocol: null }
-                : form.backendProvider.trim() === "openrouter"
-                  ? { env: "OPENROUTER_API_KEY", protocol: null }
-                  : { env: "OPENAI_API_KEY", protocol: null };
-
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (!form.label.trim()) return;
-    const defaulted = defaults(form.provider);
-    const spec: ProviderAccountSpec = {
-      id: draftId,
-      provider: form.provider,
-      label: form.label.trim(),
-      credentialKind: form.kind,
-      profileDirectory: "",
-      credentialEnvironment: api ? defaulted.env : null,
-      baseUrl:
-        api && form.provider !== "github-copilot"
-          ? form.baseUrl.trim() || null
-          : null,
-      apiProtocol: api
-        ? (defaulted.protocol as ProviderAccountSpec["apiProtocol"])
-        : null,
-      backendProvider:
-        form.provider === "opencode" && api
-          ? form.backendProvider.trim() || null
-          : null,
-      models: form.models
-        .split(",")
-        .map((model) => model.trim())
-        .filter(Boolean),
-      enabled: true,
-    };
-    const result = await store.mutate(
-      "provider.accounts.put",
-      {
-        spec,
-        expectedRevision: 0,
-        ...(api && form.secret ? { secret: form.secret } : {}),
-      },
-      `account.put:${spec.id}`,
-    );
-    // A secret never leaves component state and is cleared immediately after the mutation settles.
-    setForm((value) => ({
-      ...value,
-      label: result ? "" : value.label,
-      secret: "",
-      models: result ? "" : value.models,
-    }));
-    if (result) {
-      setDraftId(uuid());
-      onClose();
-    }
-    reload();
-  }
-
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="New account"
-      description="A native profile gets its own configuration directory under Lazoo's data root; sign in to it afterwards. An API key is stored once and never shown again."
-      width={520}
-    >
-      <form className="stack" onSubmit={(event) => void save(event)}>
-        <div className="form-grid">
-          <Field label="Provider" htmlFor="account-provider">
-            <select
-              id="account-provider"
-              className="select"
-              value={form.provider}
-              onChange={(event) =>
-                setForm({
-                  ...form,
-                  provider: event.target.value,
-                  kind:
-                    event.target.value === "antigravity"
-                      ? "native-profile"
-                      : form.kind,
-                  baseUrl:
-                    event.target.value === "github-copilot" ? "" : form.baseUrl,
-                })
-              }
-            >
-              {ACCOUNT_PROVIDERS.map((entry) => (
-                <option key={entry} value={entry}>
-                  {providerLabel(entry)}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Label" htmlFor="account-label">
-            <input
-              id="account-label"
-              required
-              className="input"
-              data-autofocus
-              value={form.label}
-              onChange={(event) =>
-                setForm({ ...form, label: event.target.value })
-              }
-            />
-          </Field>
-          {form.provider !== "antigravity" ? (
-            <Field label="Credential" htmlFor="account-kind">
-              <select
-                id="account-kind"
-                className="select"
-                value={form.kind}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    kind: event.target.value as typeof form.kind,
-                  })
-                }
-              >
-                <option value="native-profile">Native profile</option>
-                <option value="api-key">API key</option>
-              </select>
-            </Field>
-          ) : null}
-          {api ? (
-            <Field
-              label="Secret"
-              htmlFor="account-secret"
-              hint="Saved once; it cannot be displayed later."
-            >
-              <input
-                id="account-secret"
-                type="password"
-                autoComplete="new-password"
-                className="input"
-                value={form.secret}
-                onChange={(event) =>
-                  setForm({ ...form, secret: event.target.value })
-                }
-              />
-            </Field>
-          ) : null}
-          {api && form.provider === "opencode" ? (
-            <Field
-              label="OpenCode backend"
-              htmlFor="account-backend"
-              hint="OpenAI and Anthropic can use API pooling; Google and OpenRouter stay direct to a session."
-            >
-              <select
-                id="account-backend"
-                required
-                className="select"
-                value={form.backendProvider}
-                onChange={(event) =>
-                  setForm({ ...form, backendProvider: event.target.value })
-                }
-              >
-                <option value="">Choose a backend</option>
-                <option value="openai">OpenAI (API pool)</option>
-                <option value="anthropic">Anthropic (API pool)</option>
-                <option value="google">Google (direct session)</option>
-                <option value="openrouter">OpenRouter (direct session)</option>
-              </select>
-            </Field>
-          ) : null}
-          {api && form.provider !== "github-copilot" ? (
-            <Field label="Base URL" htmlFor="account-base">
-              <input
-                id="account-base"
-                className="input"
-                placeholder="Optional"
-                value={form.baseUrl}
-                onChange={(event) =>
-                  setForm({ ...form, baseUrl: event.target.value })
-                }
-              />
-            </Field>
-          ) : null}
-          <Field
-            label="Models"
-            htmlFor="account-models"
-            hint="Optional, comma separated."
-          >
-            <input
-              id="account-models"
-              className="input"
-              value={form.models}
-              onChange={(event) =>
-                setForm({ ...form, models: event.target.value })
-              }
-            />
-          </Field>
-        </div>
-        <div className="form-actions">
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={
-              !form.label.trim() ||
-              (api &&
-                form.provider === "opencode" &&
-                !form.backendProvider.trim())
-            }
-          >
-            Add account
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
-function LoginTerminal({
-  terminal,
-  onClose,
-}: {
-  terminal: TerminalRecord;
-  onClose: () => void;
-}) {
-  const terminals = useTerminals();
-  const host = useRef<HTMLDivElement>(null);
-  const key = `provider-login:${terminal.id}`;
-  useSyncExternalStore(
-    terminals.subscribe,
-    terminals.getVersion,
-    terminals.getVersion,
-  );
-  useLayoutEffect(() => {
-    if (!host.current) return;
-    terminals.mount(key, host.current);
-    void terminals.adoptRecord(key, terminal);
-    return () => {
-      void terminals.close(key);
-    };
-  }, [key, terminal, terminals]);
-  return (
-    <Section title="Provider sign-in">
-      <p className="meta">
-        Complete the provider&apos;s own sign-in here. This terminal accepts
-        input and is separate from agent sessions.
-      </p>
-      <div
-        ref={host}
-        className="terminal-host login-terminal"
-        data-visible="true"
-        aria-label="Provider sign-in terminal"
-      />
-      <div className="form-actions">
-        <Button variant="ghost" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-    </Section>
   );
 }

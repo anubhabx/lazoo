@@ -35,6 +35,7 @@ fn main() {
                 "voice_open_microphone_settings",
                 "workflows_load",
                 "workflows_save",
+                "pick_folder",
             ])),
     )
     .expect("Tauri build configuration must be valid");

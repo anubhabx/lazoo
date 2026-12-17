@@ -690,6 +690,40 @@ export type TerminalFrame =
     }
   | { kind: "closed"; reason: string };
 
+// ---- What a login can do ------------------------------------------------
+// docs/superpowers/specs/2026-12-17-release-feedback.md, section 1.
+
+export interface ProviderIdentity {
+  state: "signed-in" | "signed-out" | "action-needed" | "unknown";
+  method: "subscription" | "api-key" | null;
+  email: string | null;
+  organization: string | null;
+  plan: string | null;
+  detail: string | null;
+}
+
+export interface ProviderModel {
+  id: string;
+  name: string;
+  description: string | null;
+  group: string | null;
+  efforts: string[];
+  defaultEffort: string | null;
+  isDefault: boolean;
+  older: boolean;
+}
+
+export interface ProviderDescription {
+  version: number;
+  provider: string;
+  accountId: Uuid | null;
+  observedAt: string;
+  identity: ProviderIdentity;
+  models: ProviderModel[];
+  modelsDetail: string | null;
+  windows: UsageWindow[];
+}
+
 // ---- Skills and plugins -------------------------------------------------
 // The contract is docs/UI-BACKEND-HANDOFF.md, "Skills and plugins". These
 // requests carry no idempotency key (the daemon rejects unknown fields); the
@@ -725,6 +759,8 @@ export interface LibrarySkill extends SkillInfo {
   source: SkillSource;
   resolvedRevision: string | null;
   revision: number;
+  /** Brought in from this computer: the library holds the only copy, with no source to update from. */
+  adopted?: boolean;
 }
 
 export interface SkillExposure {
@@ -734,6 +770,8 @@ export interface SkillExposure {
   mode: ExposureMode;
   checksum: string;
   libraryPath: string;
+  /** The link sits in a folder several harnesses read; removing it affects all of them. */
+  shared?: boolean;
 }
 
 export interface SkillInventoryEntry {
@@ -752,6 +790,10 @@ export interface SkillInventoryEntry {
   enabled: boolean | null;
   duplicate: boolean;
   alsoVisibleTo: ExtensionTarget[];
+  /** `skill.adopt` can move this one into the library. */
+  adoptable?: boolean;
+  origin?: "personal" | "harness" | "synced" | "collection";
+  modifiedAt?: string | null;
 }
 
 export interface SkillTargetInfo {

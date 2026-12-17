@@ -122,6 +122,7 @@ export function createFakeBridge(): FakeBridge {
     async writeTerminal(terminalId, _bootId, data) {
       bridge.writes.push({ terminalId, data });
     },
+    pickFolder: vi.fn(async () => null),
     voice: {
       state: vi.fn<VoiceBridge["state"]>(async () => {
         throw unscripted("state");

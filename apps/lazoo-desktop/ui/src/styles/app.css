@@ -1407,17 +1407,6 @@ kbd,
   font-size: 10.5px;
 }
 
-.routing {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  margin-bottom: 8px;
-}
-
-.routing .field {
-  width: 240px;
-}
-
 .accounts {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1427,8 +1416,8 @@ kbd,
 .account {
   display: grid;
   grid-template-columns:
-    64px minmax(0, 1.1fr) 124px minmax(0, 2fr)
-    104px auto;
+    76px minmax(0, 1.5fr) minmax(112px, 0.7fr) minmax(150px, 1fr)
+    44px;
   align-items: center;
   gap: 12px;
   min-width: 0;
@@ -1446,27 +1435,21 @@ kbd,
   opacity: 0.5;
 }
 
-.account--personal {
-  grid-template-columns: 64px minmax(0, 1.1fr) 0 minmax(0, 2fr);
-  margin-top: var(--lz-space-08);
-  border: 1px dashed var(--lz-color-border);
-  border-radius: var(--lz-radius-xl);
-}
-
-/* The last-row rule above must not remove the card's own bottom edge. */
-.account.account--personal:last-child {
-  border-bottom: 1px dashed var(--lz-color-border);
-}
-
-.account--personal .account__reserve,
-.account--personal .account__actions {
-  display: none;
-}
-
-.account__order {
+.account__lead {
   display: inline-flex;
   align-items: center;
   gap: 0;
+}
+
+.account__lead input[type="radio"] {
+  margin: 0 0 0 6px;
+  accent-color: var(--lz-color-accent);
+}
+
+.account__tag {
+  color: var(--lz-color-text-muted);
+  font-family: var(--lz-font-technical);
+  font-size: var(--text-micro);
 }
 
 .account__rank {
@@ -1490,25 +1473,31 @@ kbd,
   white-space: nowrap;
 }
 
+.account__label .badge {
+  margin-left: 8px;
+  vertical-align: 1px;
+}
+
 .account__kind {
   overflow: hidden;
   color: var(--lz-color-text-muted);
-  font-family: var(--lz-font-technical);
-  font-size: 11px;
+  font-size: var(--text-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .account__state {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  position: relative;
+  padding-left: 12px;
   color: var(--lz-color-text-secondary);
   font-size: var(--text-meta);
 }
 
-.account__state:not(:empty)::before {
+.account__state::before {
   content: "";
+  position: absolute;
+  left: 0;
+  top: 0.5em;
   width: 6px;
   height: 6px;
   border-radius: 1px;
@@ -1528,8 +1517,14 @@ kbd,
   box-shadow: inset 0 0 0 1px var(--lz-slate-500);
 }
 
-.account__windows,
-.windows {
+.account__detail {
+  grid-column: 2 / -1;
+  margin-top: -6px;
+  color: var(--lz-color-text-muted);
+  font-size: var(--text-meta);
+}
+
+.account__windows {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -1537,7 +1532,7 @@ kbd,
 
 .window {
   display: grid;
-  grid-template-columns: 52px minmax(60px, 1fr) 36px;
+  grid-template-columns: 32px minmax(48px, 1fr) 36px;
   align-items: center;
   gap: 8px;
 }
@@ -1550,11 +1545,8 @@ kbd,
 }
 
 .window__value {
-  font-family: var(--lz-font-technical);
-}
-
-.window__value {
   color: var(--lz-color-text-secondary);
+  font-family: var(--lz-font-technical);
   text-align: right;
 }
 
@@ -1566,18 +1558,24 @@ kbd,
 }
 
 /* A narrow list stacks usage under the account instead of scrolling sideways. */
-@container (max-width: 820px) {
+@container (max-width: 600px) {
   .account {
-    grid-template-columns: 64px minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
-      "order who state actions"
-      ". windows windows windows"
-      ". reserve reserve reserve";
+      "lead who who"
+      ". state actions"
+      ". windows windows"
+      ". detail detail";
     row-gap: var(--lz-space-08);
   }
 
-  .account__order {
-    grid-area: order;
+  .account__detail {
+    grid-area: detail;
+    margin-top: 0;
+  }
+
+  .account__lead {
+    grid-area: lead;
   }
 
   .account__who {
@@ -1595,14 +1593,9 @@ kbd,
   .account__windows {
     grid-area: windows;
   }
-
-  .account__reserve {
-    grid-area: reserve;
-    justify-self: start;
-  }
 }
 
-.account__rotate {
+.account__form {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
@@ -1610,8 +1603,159 @@ kbd,
   padding: 4px 0 2px 88px;
 }
 
-.account__rotate .input {
+.account__form .input {
   max-width: 320px;
+}
+
+.runs-out {
+  display: grid;
+  gap: var(--lz-space-08);
+  max-width: 560px;
+  margin-top: var(--lz-space-20);
+}
+
+.runs-out .field {
+  width: 280px;
+}
+
+.runs-out p {
+  margin: 0;
+}
+
+.advanced {
+  margin: var(--lz-space-16) 0 var(--lz-space-24);
+}
+
+.advanced > summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--lz-color-text-secondary);
+  font-size: var(--text-meta);
+  font-weight: var(--lz-weight-medium);
+  cursor: pointer;
+}
+
+.advanced > summary:hover {
+  color: var(--lz-color-text-primary);
+}
+
+.advanced > summary:focus-visible {
+  outline: none;
+  box-shadow: var(--lz-shadow-focus);
+}
+
+.advanced__body {
+  display: grid;
+  gap: var(--lz-space-16);
+  max-width: 720px;
+  padding-top: var(--lz-space-12);
+}
+
+.advanced .form-grid {
+  margin-top: var(--lz-space-12);
+}
+
+.advanced__row,
+.advanced__reserve {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lz-space-16);
+}
+
+.advanced__row p,
+.advanced__block p {
+  margin: 2px 0 0;
+}
+
+.advanced__block {
+  display: grid;
+  gap: var(--lz-space-08);
+}
+
+.advanced__reserve {
+  max-width: 360px;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--lz-space-12);
+}
+
+.choice {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: var(--lz-space-16);
+  border: 1px solid var(--lz-color-border);
+  border-radius: var(--lz-radius-xl);
+  background: var(--lz-color-surface);
+  text-align: left;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    background-color var(--t-fast) var(--ease);
+}
+
+.choice:hover {
+  border-color: var(--lz-color-border-strong);
+  background: var(--wash);
+}
+
+.choice:focus-visible {
+  outline: none;
+  border-color: var(--lz-color-accent);
+  box-shadow: var(--lz-shadow-focus);
+}
+
+.choice strong {
+  color: var(--lz-color-text-primary);
+  font-weight: var(--lz-weight-semibold);
+}
+
+.choice span {
+  color: var(--lz-color-text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--leading-meta);
+}
+
+.signin {
+  display: grid;
+  gap: var(--lz-space-08);
+}
+
+.signin__title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: var(--lz-weight-semibold);
+}
+
+.signin__title:focus-visible {
+  outline: none;
+}
+
+.signin__status {
+  display: flex;
+  align-items: center;
+  gap: var(--lz-space-08);
+  margin: 0;
+  color: var(--lz-color-text-secondary);
+  font-size: var(--text-meta);
+}
+
+.model-picker {
+  display: grid;
+  gap: 6px;
+}
+
+.model-picker__typed {
+  display: flex;
+  align-items: center;
+  gap: var(--lz-space-08);
+}
+
+.model-picker .field__hint:empty {
+  display: none;
 }
 
 .login-terminal {
@@ -1619,6 +1763,7 @@ kbd,
   inset: auto;
   height: 360px;
   margin: 8px 0;
+  overflow: hidden;
   border: 1px solid var(--lz-color-border-subtle);
   border-radius: var(--lz-radius-lg);
   background: var(--lz-color-background);
@@ -2184,6 +2329,11 @@ kbd,
   }
 }
 
+.cell-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
 .cell-identity {
   display: inline-flex;
   align-items: center;
@@ -2600,8 +2750,72 @@ html[data-overlay] #root {
   margin: 0;
 }
 
-.ext-row--plain .ext-places {
-  grid-column: 1 / -1;
+.ext-row--pick {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "check main toggles menu";
+  padding-left: var(--lz-space-12);
+}
+
+/* A library row gives the name the full width and its harness switches a line of their own. */
+.ext-row--library {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "check main menu"
+    ". toggles toggles";
+}
+
+.ext-row--library .ext-row__toggles {
+  justify-content: flex-start;
+}
+
+.ext-row--library .ext-row__note {
+  grid-column: 2 / -1;
+}
+
+.ext-row__seen {
+  grid-area: toggles;
+  max-width: 220px;
+  text-align: right;
+}
+
+.ext-row__check {
+  grid-area: check;
+  display: inline-flex;
+  align-items: center;
+  min-width: 16px;
+}
+
+.ext-row--pick .ext-places {
+  grid-column: 2 / -1;
+}
+
+.ext-chevron {
+  transition: transform var(--t-fast) var(--ease);
+}
+
+[aria-expanded="true"] > .ext-chevron {
+  transform: rotate(90deg);
+}
+
+.ext-filter {
+  max-width: 320px;
+  margin-bottom: var(--lz-space-16);
+}
+
+.ext-bulk,
+.ext-bulk > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ext-group {
+  margin-top: var(--lz-space-12);
+}
+
+.ext-group .ext-list {
+  margin-top: var(--lz-space-08);
 }
 
 .harness-toggle {
@@ -2635,6 +2849,10 @@ html[data-overlay] #root {
 
 .harness-toggle:disabled {
   opacity: 0.45;
+}
+
+.harness-toggle[aria-disabled="true"] {
+  cursor: default;
 }
 
 .harness-toggle__swatch {
@@ -2671,10 +2889,8 @@ html[data-overlay] #root {
 
 .ext-path {
   min-width: 0;
-  overflow: hidden;
   color: var(--lz-color-text-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 @container (max-width: 640px) {
@@ -2683,6 +2899,13 @@ html[data-overlay] #root {
     grid-template-areas:
       "main menu"
       "toggles toggles";
+  }
+
+  .ext-row--pick {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "check main menu"
+      ". toggles toggles";
   }
 
   .ext-row--plugin {

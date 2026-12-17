@@ -14,6 +14,7 @@ import {
   PageHeader,
   Section,
 } from "../components/primitives";
+import { FolderField } from "../components/FolderField";
 import { asFailure } from "../lib/bridge";
 import { useAppState, useBridge, useStore } from "../lib/context";
 import {
@@ -638,16 +639,14 @@ function AddMarketplace({
           onChange={(event) => setName(event.target.value)}
         />
       </Field>
-      <Field label="Marketplace source" htmlFor="marketplace-source">
-        <input
-          id="marketplace-source"
-          className="input mono-input"
-          spellCheck={false}
-          placeholder="owner/repo"
-          value={source}
-          onChange={(event) => setSource(event.target.value)}
-        />
-      </Field>
+      <FolderField
+        id="marketplace-source"
+        label="Marketplace source"
+        title="Choose a marketplace folder"
+        placeholder="owner/repo or a folder"
+        value={source}
+        onChange={setSource}
+      />
       <Button
         type="submit"
         disabled={disabled || !name.trim() || !source.trim()}
@@ -1067,24 +1066,19 @@ function InstallDialog({
               onChange={(event) => setName(event.target.value)}
             />
           </Field>
-          <Field
+          <FolderField
+            id="plugin-market-source"
             label="Marketplace source"
-            htmlFor="plugin-market-source"
+            title="Choose a marketplace folder"
+            placeholder="owner/repo or a folder"
             hint={
               sourceNeedsName
                 ? "Name the plugin as plugin@marketplace so Lazoo knows what to call this marketplace."
-                : "Optional. For example owner/repo. Adds the marketplace first when it is missing."
+                : "Optional. Adds the marketplace first when it is missing."
             }
-          >
-            <input
-              id="plugin-market-source"
-              className="input mono-input"
-              spellCheck={false}
-              placeholder="owner/repo"
-              value={source}
-              onChange={(event) => setSource(event.target.value)}
-            />
-          </Field>
+            value={source}
+            onChange={setSource}
+          />
           <fieldset className="ext-fieldset">
             <legend>Install in</legend>
             {options.length ? (

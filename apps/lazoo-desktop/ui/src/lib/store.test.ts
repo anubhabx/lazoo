@@ -337,7 +337,8 @@ describe("Store", () => {
 
   test("transient failures are the only ones that keep a key", () => {
     expect(
-      isTransient({ code: "LZ-DESKTOP-DAEMON-OFFLINE", message: "" }),
+      isTransient({ code: "LZ-DESKTOP-TIMEOUT", message: "" }) &&
+        isTransient({ code: "LZ-DESKTOP-DAEMON-OFFLINE", message: "" }),
     ).toBe(true);
     expect(isTransient({ code: "LZ-TURN-STALE", message: "" })).toBe(false);
   });

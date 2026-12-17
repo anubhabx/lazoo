@@ -13,6 +13,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { useAppState, useStore } from "../lib/context";
 import type { ConversationRow, ProjectRecord } from "../lib/protocol";
 import { relativeTime } from "../lib/util";
+import { FolderField } from "./FolderField";
 import {
   Avatar,
   Button,
@@ -395,6 +396,7 @@ export function AddProjectDialog({
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [isolated, setIsolated] = useState(true);
+  const [refused, setRefused] = useState<string | null>(null);
   const busy = store.isBusy(`project.register:${path.trim().toLowerCase()}`);
 
   async function submit(event: FormEvent) {
@@ -408,6 +410,12 @@ export function AddProjectDialog({
         checkoutMode: isolated ? "isolated" : "lead-main",
       },
       `project.register:${path.trim().toLowerCase()}`,
+      (failure) =>
+        setRefused(
+          /not a git repository/i.test(failure.message)
+            ? "This folder is not a Git repository. Choose the folder your repository is in, or run git init there first."
+            : failure.message,
+        ),
     )) as { project?: { id?: string } } | null;
     if (!result) return;
     setPath("");
@@ -427,16 +435,20 @@ export function AddProjectDialog({
       width={480}
     >
       <form className="stack" onSubmit={(event) => void submit(event)}>
-        <Field label="Repository path" htmlFor="add-project-path">
-          <input
-            id="add-project-path"
-            className="input mono-input"
-            placeholder="C:\workspace\my-repo"
-            value={path}
-            data-autofocus
-            onChange={(event) => setPath(event.target.value)}
-          />
-        </Field>
+        <FolderField
+          id="add-project-path"
+          label="Folder"
+          title="Choose a project folder"
+          placeholder="C:\workspace\my-repo"
+          hint="A folder with a Git repository in it."
+          value={path}
+          autoFocus
+          error={refused}
+          onChange={(next) => {
+            setPath(next);
+            setRefused(null);
+          }}
+        />
         <Field
           label="Name"
           htmlFor="add-project-name"

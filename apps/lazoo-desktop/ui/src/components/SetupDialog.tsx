@@ -4,15 +4,16 @@ import { useEffect, useMemo, useState } from "react";
 
 import { useAppState, useStore } from "../lib/context";
 import {
-  EFFORTS,
-  MODEL_SUGGESTIONS,
+  newestVersion,
   recommendTeam,
   whyChoice,
   type AgentDraft,
   PRESETS,
 } from "../lib/presets";
 import type { AuthorityMode } from "../lib/protocol";
+import { useProviderDescription } from "../lib/useProviderDescription";
 import { authorityLabel, providerLabel } from "../lib/util";
+import { EffortPicker, ModelPicker } from "./ModelPicker";
 import {
   Avatar,
   Badge,
@@ -317,6 +318,12 @@ export function SetupDialog() {
                 </span>
               </div>
               <p className="draft__why">{draft.why}</p>
+              {phase === "edit" ? (
+                <OfferedModel
+                  draft={draft}
+                  onChange={(patch) => update(draft.key, patch)}
+                />
+              ) : null}
               <AnimatePresence initial={false}>
                 {editing === draft.key ? (
                   <motion.div
@@ -350,6 +357,38 @@ const pop = {
   transition: { duration: 0.16, ease: EASE },
 };
 
+/**
+ * A preset names a model as of when Lazoo shipped. Once the harness's list is
+ * in, use the newest offered version of that model, or the harness default when
+ * there is none, and say so.
+ */
+function OfferedModel({
+  draft,
+  onChange,
+}: {
+  draft: AgentDraft;
+  onChange: (patch: Partial<AgentDraft>) => void;
+}) {
+  const { data } = useProviderDescription(draft.provider);
+  const preset = PRESETS.find(
+    (entry) => entry.role === draft.key,
+  )?.choices.find((entry) => entry.provider === draft.provider)?.model;
+  useEffect(() => {
+    if (!data?.models.length || !draft.model || draft.model !== preset) return;
+    const newest = newestVersion(draft.model, data.models);
+    if (newest === draft.model) return;
+    if (newest) {
+      onChange({ model: newest });
+      return;
+    }
+    onChange({
+      model: "",
+      why: `${draft.model} is not offered by this login, so this agent uses the harness default.`,
+    });
+  }, [data, draft.model, preset, onChange]);
+  return null;
+}
+
 function DraftEditor({
   draft,
   harnesses,
@@ -360,8 +399,6 @@ function DraftEditor({
   onChange: (patch: Partial<AgentDraft>) => void;
 }) {
   const id = `draft-${draft.key}`;
-  const efforts = EFFORTS[draft.provider] ?? [];
-  const suggestions = MODEL_SUGGESTIONS[draft.provider] ?? [];
   return (
     <div className="draft__grid">
       <Field label="Name" htmlFor={`${id}-name`}>
@@ -387,47 +424,24 @@ function DraftEditor({
           ))}
         </select>
       </Field>
-      <Field
-        label="Model"
-        htmlFor={`${id}-model`}
-        hint={
-          draft.provider === "opencode"
-            ? "provider/model, or empty for OpenCode's default"
-            : "Empty uses the harness default"
-        }
-      >
-        <input
+      <Field label="Model" htmlFor={`${id}-model`}>
+        <ModelPicker
           id={`${id}-model`}
-          className="input input--sm mono-input"
-          list={`${id}-models`}
+          provider={draft.provider}
+          size="sm"
           value={draft.model}
-          onChange={(event) => onChange({ model: event.target.value })}
+          onChange={(model) => onChange({ model })}
         />
-        <datalist id={`${id}-models`}>
-          {suggestions.map((model) => (
-            <option key={model} value={model} />
-          ))}
-        </datalist>
       </Field>
       <Field label="Reasoning effort" htmlFor={`${id}-effort`}>
-        <select
+        <EffortPicker
           id={`${id}-effort`}
-          className="select select--sm"
-          value={
-            efforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : ""
-          }
-          disabled={!efforts.length}
-          onChange={(event) =>
-            onChange({ reasoningEffort: event.target.value })
-          }
-        >
-          <option value="">Harness default</option>
-          {efforts.map((effort) => (
-            <option key={effort} value={effort}>
-              {effort}
-            </option>
-          ))}
-        </select>
+          provider={draft.provider}
+          model={draft.model}
+          size="sm"
+          value={draft.reasoningEffort}
+          onChange={(reasoningEffort) => onChange({ reasoningEffort })}
+        />
       </Field>
       <Field label="Authority ceiling" htmlFor={`${id}-authority`}>
         <select

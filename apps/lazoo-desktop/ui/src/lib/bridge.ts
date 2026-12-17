@@ -83,6 +83,8 @@ export interface Bridge {
     bootId: string,
     data: string,
   ): Promise<void>;
+  /** The Windows folder picker; null when the user cancels. */
+  pickFolder(title: string, start?: string): Promise<string | null>;
   window: WindowControls;
   voice: VoiceBridge;
   workflows: WorkflowsBridge;
@@ -219,6 +221,16 @@ export function createTauriBridge(): Bridge {
         throw asFailure(error);
       }
     },
+    async pickFolder(title, start) {
+      try {
+        return (await invoke("pick_folder", {
+          title,
+          start: start || null,
+        })) as string | null;
+      } catch (error) {
+        throw asFailure(error);
+      }
+    },
     voice: createTauriVoice(),
     workflows: createTauriWorkflows(),
     window: {
@@ -246,6 +258,7 @@ export function createOfflineBridge(): Bridge {
     subscribeEvents: () => Promise.reject(offline),
     startTerminalStream: () => Promise.reject(offline),
     writeTerminal: () => Promise.reject(offline),
+    pickFolder: () => Promise.reject(offline),
     voice: {
       state: () => Promise.reject(offline),
       settingsSet: () => Promise.reject(offline),
