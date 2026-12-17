@@ -1,12 +1,13 @@
 use std::{
     fs,
+    io::Write as _,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use lazoo_keeper::{
     EmergencyIncident, EmergencySpool, KeeperState, NotificationPort, RestartAction, RestartBudget,
-    SpoolError, record_unavailable,
+    SpoolError, open_log, record_unavailable,
 };
 use lazoo_runtime::DataRoot;
 use tempfile::tempdir;
@@ -37,6 +38,26 @@ fn ten_healthy_minutes_reset_the_restart_window() {
     assert_eq!(
         budget.record_exit(601_001),
         RestartAction::RestartAfter(Duration::from_secs(1))
+    );
+}
+
+#[test]
+fn logs_append_across_starts_and_keep_one_previous_file_once_large() {
+    let temporary = tempdir().unwrap();
+    let logs = temporary.path().join("logs");
+    for line in ["first", "second"] {
+        writeln!(open_log(&logs, "lazood").unwrap(), "{line}").unwrap();
+    }
+    let path = logs.join("lazood.log");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "first\nsecond\n");
+    fs::write(&path, vec![b'x'; 4 * 1024 * 1024]).unwrap();
+    drop(open_log(&logs, "lazood").unwrap());
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    assert_eq!(
+        fs::metadata(logs.join("lazood.previous.log"))
+            .unwrap()
+            .len(),
+        4 * 1024 * 1024
     );
 }
 

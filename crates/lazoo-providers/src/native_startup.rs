@@ -3,6 +3,11 @@ use crate::{ProviderError, ProviderKind};
 use lazoo_runtime::TerminalOutput;
 use std::path::Path;
 const MAX_SCREEN: usize = 64 * 1024;
+const MAX_DIAGNOSTIC: usize = 1200;
+/// Claude Code trust dialog text, compared in lower case.
+const CLAUDE_TRUST_HEADING: &str = "quick safety check";
+const CLAUDE_TRUST_YES: &str = "yes, i trust this folder";
+const CLAUDE_TRUST_NO: &str = "no, exit";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum StartupState {
     Unknown,
@@ -35,6 +40,13 @@ impl NativeStartupScreen {
             return Err(protocol("native startup screen exceeded bound"));
         }
         poll_screen(provider, cwd, &self.bytes)
+    }
+    /// The end of the visible startup text, for the local log when a start fails: the only
+    /// record of a native screen Lazoo did not recognise. Never sent over RPC or stored.
+    pub(crate) fn diagnostic(&self) -> String {
+        let text = normalize(&self.bytes);
+        let skip = text.chars().count().saturating_sub(MAX_DIAGNOSTIC);
+        text.chars().skip(skip).collect()
     }
 }
 fn protocol(message: &str) -> ProviderError {
@@ -81,22 +93,22 @@ pub(crate) fn poll_screen(
         }
         return Ok(StartupState::Unknown);
     }
+    // Claude Code rewords its chrome between minor releases (2.1.351 lowercased the key hint),
+    // so match only what identifies the dialog, in any case: its heading, the Yes option with
+    // the pointer on one of the two options, and the exact workspace below.
+    let screen = screen.to_ascii_lowercase();
     let pointer = claude_trust_pointer(bytes);
     if provider != ProviderKind::ClaudeCode
         || pointer.is_none()
-        || ![
-            "Quick safety check",
-            "Yes, I trust this folder",
-            "Enter to confirm",
-        ]
-        .iter()
-        .all(|marker| screen.contains(marker))
+        || ![CLAUDE_TRUST_HEADING, CLAUDE_TRUST_YES]
+            .iter()
+            .all(|marker| screen.contains(marker))
     {
         return Ok(StartupState::Unknown);
     }
     let displayed = screen
-        .split_once("Accessing workspace:")
-        .and_then(|(_, tail)| tail.split_once("Quick safety check").map(|(path, _)| path))
+        .split_once("accessing workspace:")
+        .and_then(|(_, tail)| tail.split_once(CLAUDE_TRUST_HEADING).map(|(path, _)| path))
         .ok_or_else(|| protocol("native trust workspace is ambiguous"))?;
     let canonical = cwd.canonicalize()?;
     // A workspace path wider than the terminal wraps onto the next row, and that cursor move
@@ -178,13 +190,13 @@ fn claude_trust_pointer(bytes: &[u8]) -> Option<TrustOption> {
     }
     let row_of = |label: &str| {
         rows.iter()
-            .find(|(_, text)| text.contains(label))
+            .find(|(_, text)| text.to_ascii_lowercase().contains(label))
             .map(|(row, _)| *row)
     };
     let pointer_row = pointer_row?;
-    if row_of("Yes, I trust this folder") == Some(pointer_row) {
+    if row_of(CLAUDE_TRUST_YES) == Some(pointer_row) {
         Some(TrustOption::Yes)
-    } else if row_of("No, exit") == Some(pointer_row) {
+    } else if row_of(CLAUDE_TRUST_NO) == Some(pointer_row) {
         Some(TrustOption::No)
     } else {
         None
@@ -341,6 +353,25 @@ mod tests {
             if index == raw.len() - 1 {
                 assert!(matches!(state, StartupState::TrustPrompt { .. }));
             }
+        }
+    }
+    /// The dialog Claude Code 2.1.351 draws. Its key hint went from "Enter to confirm" to
+    /// "enter to confirm · esc to cancel", and the old exact match broke every Claude session.
+    #[test]
+    fn claude_trust_survives_reworded_chrome() {
+        let cwd = tempfile::tempdir().unwrap();
+        for hint in [
+            "enter\x1b[1Cto\x1b[1Cconfirm\x1b[1C\u{b7}\x1b[1Cesc\x1b[1Cto\x1b[1Ccancel",
+            "",
+        ] {
+            let raw = format!(
+                "\x1b[2J\x1b[3;2HAccessing\x1b[1Cworkspace:\x1b[m\x1b[1m\x1b[5;2H{}\x1b[22m\x1b[7;2HQuick\x1b[1Csafety\x1b[1Ccheck:\x1b[94m\x1b[14;2H\u{276f}\x1b[1CNo,\x1b[1Cexit\x1b[m\x1b[15;4HYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder\x1b[17;2H{hint}",
+                cwd.path().display()
+            );
+            assert!(matches!(
+                poll_screen(ProviderKind::ClaudeCode, cwd.path(), raw.as_bytes()).unwrap(),
+                StartupState::TrustPrompt { .. }
+            ));
         }
     }
     #[test]

@@ -1190,11 +1190,12 @@ impl App {
             Err(error) => {
                 // Provider diagnostics stay out of the RPC error and the ledger; the log keeps them.
                 tracing::warn!(%error, %session_id, "provider session start failed");
+                let message = start_failure_message(&error);
                 self.record_session_failure(
                     session_id,
                     starting.session.revision,
                     "LZ-SESSION-START-FAILED",
-                    "provider session did not become ready",
+                    message,
                 )?;
                 if let resume::ResumeDecision::Resume {
                     prior_session_id, ..
@@ -1212,7 +1213,7 @@ impl App {
                 }
                 return Err(session_failure(
                     "LZ-SESSION-START-FAILED",
-                    "provider session did not become ready",
+                    message,
                     session_id,
                 ));
             }
@@ -1686,6 +1687,28 @@ pub(crate) const fn session_serves_authority(
     _employee_authority: AuthorityMode,
 ) -> bool {
     provider_enforces_authority(provider, authority)
+}
+
+/// Why a provider session did not start, in fixed text: which of the possible causes it was,
+/// never the provider's own words.
+const fn start_failure_message(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::Timeout { .. } => {
+            "provider session did not become ready: the harness started but did not finish \
+             starting in time. Its last screen is in logs/lazood/lazood.log in Lazoo's data folder"
+        }
+        ProviderError::ProcessExited { .. } => {
+            "provider session did not become ready: the harness closed while it was starting. \
+             Its last screen is in logs/lazood/lazood.log in Lazoo's data folder"
+        }
+        ProviderError::NotDetected(_) => {
+            "provider session did not become ready: the harness is not installed or not on PATH"
+        }
+        ProviderError::Authentication(_) => {
+            "provider session did not become ready: the harness needs you to sign in"
+        }
+        _ => "provider session did not become ready",
+    }
 }
 
 /// Whether a provider may run the memory worker's read-only summary turns. Each admitted native

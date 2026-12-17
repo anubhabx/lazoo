@@ -638,10 +638,13 @@ impl App {
             let ready = if starting.event_sequence.is_some() {
                 self.start_new_session(target.employee, target.provider, starting, None)
                     .await
-                    .map_err(|_| {
+                    .map_err(|error| {
                         turn_failure(
                             "LZ-TURN-ACTIVATION-FAILED",
-                            "the recipient session could not be activated",
+                            &format!(
+                                "the recipient session could not be activated: {}",
+                                error.message
+                            ),
                             turn.id,
                         )
                     })?

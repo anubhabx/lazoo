@@ -1,6 +1,7 @@
 use std::{
     env,
-    path::PathBuf,
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -60,10 +61,16 @@ async fn supervise(root: &DataRoot, notifier: &impl NotificationPort) -> Result<
     let daemon_path = daemon_path()?;
     loop {
         let started = SystemTime::now();
-        let status = Command::new(&daemon_path)
-            .env("LAZOO_DATA_ROOT", root.root())
-            .status()
-            .await?;
+        let mut daemon = Command::new(&daemon_path);
+        daemon.env("LAZOO_DATA_ROOT", root.root());
+        // The daemon's own log is the only record of why a provider session failed, so an
+        // installed build must keep it. A log that cannot be opened never blocks the daemon.
+        if let Ok(log) = open_log(&root.daemon_logs(), "lazood")
+            && let Ok(errors) = log.try_clone()
+        {
+            daemon.stdout(log).stderr(errors);
+        }
+        let status = daemon.status().await?;
         if status.success() {
             state.consecutive_failures = 0;
             state.last_exit_code = status.code();
@@ -121,6 +128,19 @@ pub fn record_unavailable(
         eprintln!("native notification failed after durable spool: {error}");
     }
     Ok(())
+}
+
+/// Opens `<directory>/<name>.log` for appending, keeping one previous file once it is large.
+/// ponytail: size is checked only when the process starts; add in-process rotation if a
+/// long-lived daemon ever logs enough to matter.
+pub fn open_log(directory: &Path, name: &str) -> std::io::Result<File> {
+    const ROTATE_AT: u64 = 4 * 1024 * 1024;
+    fs::create_dir_all(directory)?;
+    let path = directory.join(format!("{name}.log"));
+    if fs::metadata(&path).is_ok_and(|log| log.len() >= ROTATE_AT) {
+        fs::rename(&path, directory.join(format!("{name}.previous.log")))?;
+    }
+    OpenOptions::new().create(true).append(true).open(path)
 }
 
 fn daemon_path() -> Result<PathBuf, std::io::Error> {

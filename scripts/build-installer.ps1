@@ -91,6 +91,10 @@ try {
         $installDir = Join-Path ([IO.Path]::GetTempPath()) "lazoo-install-$stamp"
         # The launched app must never touch the owner's real %LOCALAPPDATA%\Lazoo.
         $verifyRoot = Join-Path ([IO.Path]::GetTempPath()) "lazoo-verify-data-$stamp"
+        # The installer remembers its folder here, and the next real install would reuse it.
+        # -Verify must leave the owner's machine as it found it.
+        $rememberedKey = 'HKCU:\Software\Anubhab Debnath\Lazoo'
+        $remembered = (Get-ItemProperty $rememberedKey -ErrorAction SilentlyContinue).'(default)'
         $checks = [ordered]@{}
         $checks.installExit = Invoke-Exit $installer.FullName @('/S', "/D=$installDir")
         foreach ($exe in @('lazoo-desktop.exe') + ($sidecars | ForEach-Object { "$_.exe" })) {
@@ -128,7 +132,14 @@ try {
         } finally {
             $env:LAZOO_DATA_ROOT = $previousRoot
             Get-InstalledService $installDir | Stop-Process -Force -ErrorAction SilentlyContinue
+            if ($remembered) {
+                Set-ItemProperty $rememberedKey '(default)' $remembered
+            } elseif (Test-Path $rememberedKey) {
+                Remove-Item $rememberedKey -Recurse
+            }
         }
+        $checks.installFolderForgotten =
+            (Get-ItemProperty $rememberedKey -ErrorAction SilentlyContinue).'(default)' -ne $installDir
         $manifest.verify = $checks
         $failed = @($checks.GetEnumerator() | Where-Object { ($_.Value -is [bool] -and -not $_.Value) -or ($_.Key -like '*Exit' -and $_.Value -ne 0) })
     }

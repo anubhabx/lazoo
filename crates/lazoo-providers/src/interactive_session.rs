@@ -606,6 +606,8 @@ impl NativeInteractiveSession {
         let mut last_output = Instant::now();
         let queued = loop {
             if started.elapsed() >= self.request.startup_timeout() {
+                tracing::warn!(provider = %self.provider.as_str(), trust_sent,
+                    screen = %screen.diagnostic(), "native startup was not recognised in time");
                 return Err(ProviderError::Timeout {
                     phase: "native interactive startup",
                 });
@@ -681,6 +683,8 @@ impl NativeInteractiveSession {
                 ProviderError::Protocol(format!("native startup status failed: {e}"))
             })?;
             if !status.live {
+                tracing::warn!(provider = %self.provider.as_str(), trust_sent,
+                    screen = %screen.diagnostic(), "native process exited during startup");
                 return Err(ProviderError::ProcessExited {
                     code: status
                         .exit_code
@@ -1966,7 +1970,37 @@ mod tests {
             &generated,
         ))
         .unwrap();
-        let callback = timeout(Duration::from_secs(20), receiver.recv()).await;
+        // Walk the trust dialog the way a session start does, printing each screen state change.
+        let started = Instant::now();
+        let mut screen = startup::NativeStartupScreen::default();
+        let (mut after, mut last) = (0, None);
+        let mut sent_at: Option<Instant> = None;
+        let callback = loop {
+            if let Ok(hook) = timeout(Duration::from_millis(100), receiver.recv()).await {
+                break Ok::<_, ()>(hook);
+            }
+            if started.elapsed() > Duration::from_secs(25) {
+                break Err(());
+            }
+            let output = terminal.read_output(after, 64 * 1024).unwrap();
+            after = output.end;
+            let state = screen.consume(ProviderKind::ClaudeCode, directory.path(), &output);
+            let text = format!("{state:?}");
+            if last.as_ref() != Some(&text) {
+                eprintln!("STATE {:?} {text}", started.elapsed());
+                last = Some(text);
+            }
+            if sent_at.is_none_or(|at| at.elapsed() > TRUST_SELECTION_RETRY * 2) {
+                let keys = match state {
+                    Ok(startup::StartupState::TrustPrompt { input }) => input,
+                    Ok(startup::StartupState::TrustSelected) => b"\r".to_vec(),
+                    _ => continue,
+                };
+                tokio::time::sleep(TRUST_SETTLE).await;
+                terminal.write_input(&keys).unwrap();
+                sent_at = Some(Instant::now());
+            }
+        };
         if let Ok(Some(hook)) = &callback {
             eprintln!(
                 "hook={} fields={:?}",
@@ -1986,7 +2020,7 @@ mod tests {
         terminal.write_input(b"NATIVE_DIAGNOSTIC_INPUT").unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         eprintln!(
-            "STARTUP_SCREEN={}",
+            "STARTUP_SCREEN={:?}",
             String::from_utf8_lossy(&terminal.read_output(0, 64 * 1024).unwrap().bytes)
         );
         terminal.stop().unwrap();
