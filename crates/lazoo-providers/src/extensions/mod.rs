@@ -74,6 +74,14 @@ pub struct LibrarySkill {
     pub source: SkillSource,
     pub resolved_revision: Option<String>,
     pub revision: u64,
+    /// Brought in from a folder on this computer, which is now a link to the library copy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub adopted: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // The serde skip_serializing_if signature.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -85,6 +93,9 @@ pub struct SkillExposure {
     pub mode: ExposureMode,
     pub checksum: String,
     pub library_path: PathBuf,
+    /// Several harnesses read the folder holding this link, so removing it affects all of them.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

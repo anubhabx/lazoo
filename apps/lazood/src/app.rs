@@ -4,6 +4,7 @@ mod accounts;
 mod approval;
 mod configuration;
 mod delivery;
+mod describe;
 mod event_wire;
 mod extensions;
 mod idle;
@@ -272,6 +273,7 @@ pub struct App {
     resource_budget_error: Option<String>,
     terminals: Arc<Mutex<terminal::TerminalState>>,
     extensions: Arc<Mutex<extensions::ExtensionService>>,
+    describe_cache: Arc<describe::DescribeCache>,
 }
 
 /// How long a provider waits for the local user before a pending approval expires and is
@@ -370,6 +372,7 @@ impl App {
             resource_budget_error: None,
             terminals: Arc::new(Mutex::new(terminal::TerminalState::default())),
             extensions: Arc::new(Mutex::new(extensions::ExtensionService::default())),
+            describe_cache: Arc::new(describe::DescribeCache::default()),
         };
         app.configuration_recover_startup()?;
         app.memory_recover()?;
@@ -442,6 +445,7 @@ impl App {
             "provider.accounts.policy" => self.account_policy_set(request.params),
             "provider.accounts.login" => self.account_login(request.params).await,
             "provider.accounts.verify" => self.account_verify(request.params).await,
+            "provider.describe" => self.provider_describe(request.params).await,
             "provider.config" => self.provider_config(&request.params),
             "provider.config.preview" => self.provider_config_preview(&request.params),
             "provider.probe" => self.provider_probe(request.params).await,
@@ -917,6 +921,7 @@ impl App {
             .instructions
             .as_deref()
             .unwrap_or(&current.instructions);
+        // An empty model or effort clears it, back to the harness default; omitting one keeps it.
         let desired_model = params.model.as_deref().or(current.model.as_deref());
         let desired_effort = params
             .reasoning_effort
@@ -958,8 +963,8 @@ impl App {
                 provider: provider.map(|value| value.to_string()),
                 role: params.role.map(|value| value.trim().to_owned()),
                 instructions: params.instructions,
-                model: normalized_optional(params.model),
-                reasoning_effort: normalized_optional(params.reasoning_effort),
+                model: params.model.map(|value| value.trim().to_owned()),
+                reasoning_effort: params.reasoning_effort.map(|value| value.trim().to_owned()),
                 native_settings: params.native_settings,
                 authority_mode: params.authority_mode,
                 checkout_policy: params.checkout_policy,
@@ -1195,7 +1200,7 @@ impl App {
                     session_id,
                     starting.session.revision,
                     "LZ-SESSION-START-FAILED",
-                    message,
+                    &message,
                 )?;
                 if let resume::ResumeDecision::Resume {
                     prior_session_id, ..
@@ -1213,7 +1218,7 @@ impl App {
                 }
                 return Err(session_failure(
                     "LZ-SESSION-START-FAILED",
-                    message,
+                    &message,
                     session_id,
                 ));
             }
@@ -1689,10 +1694,13 @@ pub(crate) const fn session_serves_authority(
     provider_enforces_authority(provider, authority)
 }
 
-/// Why a provider session did not start, in fixed text: which of the possible causes it was,
-/// never the provider's own words.
-const fn start_failure_message(error: &ProviderError) -> &'static str {
-    match error {
+/// Why a provider session did not start: which of the possible causes it was, never the
+/// provider's own words. A refusal names only the capability and the file or variable behind it.
+fn start_failure_message(error: &ProviderError) -> String {
+    let fixed = match error {
+        ProviderError::Unsupported { .. } => {
+            return format!("provider session did not become ready: {error}");
+        }
         ProviderError::Timeout { .. } => {
             "provider session did not become ready: the harness started but did not finish \
              starting in time. Its last screen is in logs/lazood/lazood.log in Lazoo's data folder"
@@ -1708,7 +1716,8 @@ const fn start_failure_message(error: &ProviderError) -> &'static str {
             "provider session did not become ready: the harness needs you to sign in"
         }
         _ => "provider session did not become ready",
-    }
+    };
+    fixed.to_owned()
 }
 
 /// Whether a provider may run the memory worker's read-only summary turns. Each admitted native
@@ -1749,6 +1758,18 @@ fn employee_invalid(message: impl Into<String>) -> RpcError {
     }
 }
 
+/// Readers compare against this prefix (managed account routing), so the hint follows a colon.
+const AUTHENTICATION_NOT_READY: &str = "provider authentication is not ready";
+
+fn authentication_hint(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Antigravity => {
+            "Google needs you to verify this account. Run agy in a terminal and follow its link."
+        }
+        _ => "sign in with the provider's own login on this computer.",
+    }
+}
+
 fn observation_from_probe(probe: ProviderProbe) -> ProviderObservation {
     let verification = serialized_name(probe.verification);
     let degradation_reason = match probe.verification {
@@ -1764,7 +1785,10 @@ fn observation_from_probe(probe: ProviderProbe) -> ProviderObservation {
                 AuthenticationState::NeedsLogin | AuthenticationState::Blocked
             );
             Some(if authentication_blocked {
-                "provider authentication is not ready".to_owned()
+                format!(
+                    "{AUTHENTICATION_NOT_READY}: {}",
+                    authentication_hint(probe.provider)
+                )
             } else {
                 "provider readiness probe failed".to_owned()
             })
@@ -1792,10 +1816,9 @@ fn observation_from_error(provider: ProviderKind, error: &ProviderError) -> Prov
             ProviderVerification::NotDetected,
             "provider executable was not detected",
         ),
-        ProviderError::Authentication(_) => (
-            ProviderVerification::Degraded,
-            "provider authentication is not ready",
-        ),
+        ProviderError::Authentication(_) => {
+            (ProviderVerification::Degraded, AUTHENTICATION_NOT_READY)
+        }
         ProviderError::Unsupported { .. } => (
             ProviderVerification::Degraded,
             "provider protocol is incompatible",
@@ -2212,12 +2235,14 @@ fn failure(id: &str, code: &str, message: &str, data: Option<Value>) -> JsonRpcR
 #[cfg(test)]
 mod tests {
     use lazoo_protocol::AuthorityMode;
-    use lazoo_providers::{ProviderEvent, ProviderKind};
+    use lazoo_providers::{
+        AuthenticationState, ProviderEvent, ProviderKind, ProviderProbe, ProviderVerification,
+    };
     use serde_json::json;
 
     use super::{
-        concise_events, provider_enforces_authority, provider_runs_memory_summaries,
-        session_serves_authority,
+        concise_events, observation_from_probe, provider_enforces_authority,
+        provider_runs_memory_summaries, session_serves_authority,
     };
 
     #[test]
@@ -2242,6 +2267,16 @@ mod tests {
             AuthorityMode::Ask
         ));
         assert!(!provider_runs_memory_summaries(ProviderKind::GrokBuild));
+    }
+
+    #[test]
+    fn authentication_reason_keeps_its_prefix_and_says_what_to_do() {
+        let mut probe = ProviderProbe::not_detected(ProviderKind::Antigravity);
+        probe.verification = ProviderVerification::Degraded;
+        probe.authentication.native = AuthenticationState::NeedsLogin;
+        let reason = observation_from_probe(probe).degradation_reason.unwrap();
+        assert!(reason.starts_with("provider authentication is not ready: "));
+        assert!(reason.contains("Run agy in a terminal"));
     }
 
     #[test]

@@ -4,8 +4,8 @@ use clap::Parser;
 use lazoo_protocol::{CheckoutMode, MessageKind, RpcError};
 use lazooctl::{
     Cli, Command, ConversationCommand, EmployeeCommand, InboxCommand, MessageCommand,
-    ProjectCommand, RosterCommand, SessionCommand, TurnCommand, command_request, exit_code_for_rpc,
-    render_result,
+    ProjectCommand, RosterCommand, SessionCommand, SkillCommand, TurnCommand, adopt_plan,
+    command_request, exit_code_for_rpc, render_result,
 };
 use serde_json::json;
 
@@ -567,6 +567,37 @@ fn provider_cli_maps_list_probe_and_explicit_smoke_commands() {
             "provider.smoke",
             json!({"provider":"opencode","prompt":"Reply OK","model":"anthropic/claude-sonnet-4-6"}),
             false,
+        )
+    );
+}
+
+#[test]
+fn provider_cli_maps_describe_with_an_optional_account_and_refresh() {
+    let own = Cli::try_parse_from(["lazooctl", "provider", "describe", "codex"]).unwrap();
+    assert_eq!(
+        command_request(&own.command),
+        (
+            "provider.describe",
+            json!({"provider":"codex","accountId":null,"refresh":false}),
+            false
+        )
+    );
+    let account = Cli::try_parse_from([
+        "lazooctl",
+        "provider",
+        "describe",
+        "claude-code",
+        "--account-id",
+        SENDER_ID,
+        "--refresh",
+    ])
+    .unwrap();
+    assert_eq!(
+        command_request(&account.command),
+        (
+            "provider.describe",
+            json!({"provider":"claude-code","accountId":SENDER_ID,"refresh":true}),
+            false
         )
     );
 }
@@ -1617,5 +1648,94 @@ fn workspace_cli_maps_show() {
             json!({"id": CONVERSATION_ID, "turnLimit": 50, "beforeTurnSequence": 42}),
             false
         )
+    );
+}
+
+fn adopt_args(arguments: &[&str]) -> lazooctl::SkillAdoptArgs {
+    let mut line = vec!["lazooctl", "skill", "adopt"];
+    line.extend_from_slice(arguments);
+    match Cli::try_parse_from(line).unwrap().command {
+        Command::Skill(SkillCommand::Adopt(args)) => args,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn listed(name: &str, path: &str, checksum: &str, modified: &str) -> serde_json::Value {
+    json!({"name":name,"path":path,"canonicalPath":path,"checksum":checksum,"modifiedAt":modified,
+        "adoptable":true,"managed":false,"origin":"personal","kind":"real-dir","problems":[]})
+}
+
+#[test]
+fn skill_adopt_needs_all_or_names_and_keeps_the_newest_copy_unless_told_otherwise() {
+    assert!(Cli::try_parse_from(["lazooctl", "skill", "adopt"]).is_err());
+    assert!(Cli::try_parse_from(["lazooctl", "skill", "adopt", "--all", "--name", "a"]).is_err());
+    assert!(adopt_args(&["--all", "--dry-run"]).dry_run);
+    assert_eq!(
+        adopt_args(&["--name", "a", "b", "--name", "c"]).name,
+        ["a", "b", "c"]
+    );
+
+    let list = json!({"revision": 4, "inventory": [
+        listed("alpha", r"C:\h\.agents\skills\alpha", "x", "2026-01-02T00:00:00Z"),
+        listed("beta", r"C:\h\.agents\skills\beta", "y", "2026-01-01T00:00:00Z"),
+        listed("beta", r"C:\h\.claude\skills\beta", "z", "2026-01-03T00:00:00Z"),
+        {"name":"gamma","path":r"C:\h\.agents\skills\gamma","canonicalPath":r"C:\h\.agents\skills\gamma",
+         "checksum":null,"adoptable":false,"managed":false,"origin":"personal","kind":"real-dir",
+         "problems":["source contains a symlink or junction"]},
+        {"name":"managed","path":"C:/m","canonicalPath":"C:/m","checksum":"m","adoptable":false,
+         "managed":true,"origin":"personal","kind":"link","problems":[]},
+        {"name":"builtin","path":"C:/b","canonicalPath":"C:/b","checksum":"b","adoptable":false,
+         "managed":false,"origin":"harness","kind":"real-dir","problems":[]},
+    ]});
+    let plan = adopt_plan(&list, &adopt_args(&["--all"])).unwrap();
+    assert_eq!(
+        plan.items,
+        [
+            json!({"name":"alpha","path":r"C:\h\.agents\skills\alpha","checksum":"x"}),
+            json!({"name":"beta","path":r"C:\h\.claude\skills\beta","checksum":"z"}),
+        ]
+    );
+    assert_eq!(plan.report["adopt"][1]["differs"], true);
+    assert_eq!(plan.report["adopt"][0]["differs"], false);
+    assert_eq!(
+        plan.report["skipped"],
+        json!([{"name":"gamma","reason":"source contains a symlink or junction"}])
+    );
+
+    let kept = adopt_plan(
+        &list,
+        &adopt_args(&["--name", "beta", "--keep", r"beta=c:/h/.agents/skills/beta"]),
+    )
+    .unwrap();
+    assert_eq!(
+        kept.items,
+        [json!({"name":"beta","path":r"C:\h\.agents\skills\beta","checksum":"y"})]
+    );
+
+    let refused = adopt_plan(&list, &adopt_args(&["--name", "gamma"])).unwrap_err();
+    assert!(refused.contains("gamma cannot be adopted") && refused.contains("symlink"));
+    assert!(adopt_plan(&list, &adopt_args(&["--name", "builtin"])).is_err());
+    assert!(
+        adopt_plan(
+            &list,
+            &adopt_args(&["--all", "--keep", "beta=C:/elsewhere"])
+        )
+        .is_err()
+    );
+    assert!(
+        adopt_plan(
+            &list,
+            &adopt_args(&["--name", "alpha", "--keep", "beta=C:/x"])
+        )
+        .is_err()
+    );
+    assert_eq!(
+        command_request(
+            &Cli::try_parse_from(["lazooctl", "skill", "adopt", "--all"])
+                .unwrap()
+                .command
+        )
+        .0,
+        "skill.list"
     );
 }

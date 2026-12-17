@@ -1343,7 +1343,7 @@ fn validate_request(provider: ProviderKind, request: &SessionRequest) -> Result<
 }
 /// Variables a running Claude Code sets for its own subprocesses. None is user configuration
 /// (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_*` stay).
-const CLAUDE_PARENT_SESSION_ENVIRONMENT: &[&str] = &[
+pub const CLAUDE_PARENT_SESSION_ENVIRONMENT: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_SESSION_ID",

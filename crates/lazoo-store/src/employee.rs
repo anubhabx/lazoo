@@ -39,6 +39,7 @@ pub struct UpdateEmployeeInput {
     pub provider: Option<String>,
     pub role: Option<String>,
     pub instructions: Option<String>,
+    /// Like `reasoning_effort`: empty clears it, back to the harness default.
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub native_settings: Option<Value>,
@@ -571,10 +572,10 @@ fn apply_employee_update(current: &EmployeeRecord, input: &UpdateEmployeeInput) 
         desired.instructions.clone_from(instructions);
     }
     if let Some(model) = &input.model {
-        desired.model = Some(model.clone());
+        desired.model = (!model.is_empty()).then(|| model.clone());
     }
     if let Some(reasoning_effort) = &input.reasoning_effort {
-        desired.reasoning_effort = Some(reasoning_effort.clone());
+        desired.reasoning_effort = (!reasoning_effort.is_empty()).then(|| reasoning_effort.clone());
     }
     if let Some(native_settings) = &input.native_settings {
         desired.native_settings.clone_from(native_settings);

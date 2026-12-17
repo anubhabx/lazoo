@@ -5,9 +5,9 @@ use std::{
 };
 
 use lazoo_providers::{
-    AntigravityAdapter, DiscoveryEnvironment, DiscoverySource, ProviderAdapter, ProviderEvent,
-    ProviderKind, ProviderSession, ProviderVerification, SessionRequest, TurnRequest,
-    normalize_antigravity_message,
+    AntigravityAdapter, AuthenticationState, DiscoveryEnvironment, DiscoverySource,
+    ProviderAdapter, ProviderEvent, ProviderKind, ProviderSession, ProviderVerification,
+    SessionRequest, TurnRequest, normalize_antigravity_message,
 };
 
 #[test]
@@ -250,6 +250,25 @@ async fn agy_cancel_without_an_active_turn_is_a_no_op_that_keeps_the_host() {
     );
     session.stop().await.unwrap();
     assert_host_gone(pid).await;
+}
+
+#[tokio::test]
+async fn agy_error_status_with_a_failing_exit_reports_that_the_account_needs_login() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/antigravity/fake-agy-verify.cmd");
+    let probe = AntigravityAdapter::with_executable(fixture)
+        .probe(&DiscoveryEnvironment::current())
+        .await
+        .unwrap();
+
+    assert_eq!(probe.verification, ProviderVerification::Degraded);
+    assert_eq!(probe.authentication.native, AuthenticationState::NeedsLogin);
+    assert!(
+        probe
+            .degradation_reason
+            .as_deref()
+            .is_some_and(|reason| !reason.contains("exited with code"))
+    );
 }
 
 #[tokio::test]

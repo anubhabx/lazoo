@@ -76,6 +76,26 @@ impl AntigravityAdapter {
         command
     }
 
+    /// The read-only `/usage` query that doubles as the account's readiness check.
+    #[must_use]
+    pub fn usage_command(executable: &Path, cwd: &Path) -> CommandSpec {
+        let mut command = CommandSpec::new(executable, cwd)
+            .arg("--print")
+            .arg("/usage")
+            .arg("--output-format")
+            .arg("json")
+            .arg("--print-timeout")
+            .arg("30s")
+            .arg("--mode")
+            .arg("plan")
+            .arg("--add-dir")
+            .arg(cwd);
+        command
+            .env
+            .insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+        command
+    }
+
     #[must_use]
     pub fn turn_input(request: &TurnRequest) -> Value {
         json!({
@@ -648,21 +668,13 @@ async fn read_version(path: &Path) -> Result<String, ProviderError> {
 }
 
 async fn read_usage(path: &Path, cwd: &Path) -> Result<Value, ProviderError> {
+    let spec = AntigravityAdapter::usage_command(path, cwd);
     let output = timeout(
         PROBE_TIMEOUT,
-        Command::new(path)
-            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        Command::new(&spec.executable)
+            .envs(&spec.env)
             .kill_on_drop(true)
-            .arg("--print")
-            .arg("/usage")
-            .arg("--output-format")
-            .arg("json")
-            .arg("--print-timeout")
-            .arg("30s")
-            .arg("--mode")
-            .arg("plan")
-            .arg("--add-dir")
-            .arg(cwd)
+            .args(&spec.args)
             .current_dir(cwd)
             .output(),
     )
@@ -670,6 +682,15 @@ async fn read_usage(path: &Path, cwd: &Path) -> Result<Value, ProviderError> {
     .map_err(|_| ProviderError::Timeout {
         phase: "Antigravity native usage probe",
     })??;
+    // Google asks the owner to verify the account with an ERROR status and a non-zero exit.
+    // That is an answer about authentication, not a failed command.
+    if !output.status.success()
+        && output.stdout.len() <= MAX_PROBE_BYTES
+        && let Ok(usage) = serde_json::from_slice::<Value>(&output.stdout)
+        && has_status(&usage, "error")
+    {
+        return Ok(usage);
+    }
     let json = checked_output(&output, "Antigravity usage", MAX_PROBE_BYTES)?;
     serde_json::from_str(&json).map_err(ProviderError::from)
 }
@@ -705,16 +726,32 @@ fn checked_output(
     }
 }
 
+fn has_status(usage: &Value, expected: &str) -> bool {
+    usage
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status.eq_ignore_ascii_case(expected))
+}
+
 fn configured_probe(
     candidate: ExecutableCandidate,
     version: String,
     usage: &Value,
 ) -> ProviderProbe {
-    let success = usage
-        .get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|status| status.eq_ignore_ascii_case("success"));
-    if !success {
+    if has_status(usage, "error") {
+        let mut probe = degraded_probe(
+            candidate,
+            Some(version),
+            "native usage probe reported that the account needs verification".to_owned(),
+        );
+        probe.authentication = AuthenticationEvidence {
+            native: AuthenticationState::NeedsLogin,
+            external: AuthenticationState::Unknown,
+            detail: None,
+        };
+        return probe;
+    }
+    if !has_status(usage, "success") {
         return degraded_probe(
             candidate,
             Some(version),

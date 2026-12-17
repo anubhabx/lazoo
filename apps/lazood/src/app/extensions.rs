@@ -1,4 +1,5 @@
 //! Owner extension control. One gate serializes all mutations, including each provider's native CLI.
+mod adopt;
 mod inventory;
 mod plugins;
 mod skills;
@@ -12,7 +13,11 @@ use lazoo_providers::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -70,7 +75,9 @@ impl App {
             "skill.source.preview" => self.skill_source_preview(params, &mut service).await,
             "skill.update.preview" => self.skill_update_preview(params, &mut service).await,
             "skill.install" | "skill.update" | "skill.expose" | "skill.unexpose"
-            | "skill.remove" => self.skill_mutate(method, params, &mut service).await,
+            | "skill.remove" | "skill.adopt" => {
+                self.skill_mutate(method, params, &mut service).await
+            }
             "plugin.list" | "plugin.marketplace.list" => self.plugin_list(method, params).await,
             "plugin.preview" => self.plugin_preview(params, &mut service).await,
             "plugin.install"
@@ -93,8 +100,17 @@ impl App {
 
     fn extension_library(&self) -> Result<(lazoo_store::ExtensionState, SkillLibrary), RpcError> {
         let state = self.store.extension_state().map_err(store_error)?;
-        let library = serde_json::from_value(state.state.clone())
+        let mut library: SkillLibrary = serde_json::from_value(state.state.clone())
             .map_err(|_| extension_error(ExtensionError::Format))?;
+        // Stored state predates the flag, and the harness set can change without a mutation.
+        let homes = self.extension_homes()?;
+        for exposure in &mut library.exposures {
+            exposure.shared = exposure
+                .path
+                .parent()
+                .and_then(|root| root_owner(&homes, root))
+                .is_some_and(|(_, shared)| shared);
+        }
         Ok((state, library))
     }
 
@@ -210,6 +226,30 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// The harness a link in `root` is recorded under, and whether several harnesses read that
+/// folder. A harness's own folder (`~/.claude/skills` for Claude Code) belongs to it even when
+/// `OpenCode` reads it too; a folder nobody owns (`~/.agents/skills`) goes to the first harness
+/// that reads it.
+fn root_owner<'a>(homes: &'a [HarnessHome], root: &Path) -> Option<(&'a HarnessHome, bool)> {
+    let readers: Vec<_> = homes
+        .iter()
+        .filter(|home| home.skill_roots.iter().any(|r| r == root))
+        .collect();
+    let providers: BTreeSet<_> = readers
+        .iter()
+        .map(|home| home.target.provider.as_str())
+        .collect();
+    let own = |home: &&HarnessHome| home.skill_roots.first().is_some_and(|r| r == root);
+    let personal = |home: &&HarnessHome| home.target.account_id.is_none();
+    let owner = readers
+        .iter()
+        .find(|home| own(home) && personal(home))
+        .or_else(|| readers.iter().find(|home| own(home)))
+        .or_else(|| readers.iter().find(|home| personal(home)))
+        .or(readers.first())?;
+    Some((owner, providers.len() > 1))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, RpcError> {

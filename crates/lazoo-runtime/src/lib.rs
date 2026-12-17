@@ -2,6 +2,7 @@ mod atomic_file;
 mod data_root;
 mod governor;
 mod installation;
+mod junction;
 mod launch_environment;
 mod notification;
 mod process_job;
@@ -18,6 +19,7 @@ pub use governor::{
     WindowState,
 };
 pub use installation::Installation;
+pub use junction::create_junction;
 pub use launch_environment::LaunchEnvironment;
 pub use notification::NativeNotifier;
 pub use process_job::{

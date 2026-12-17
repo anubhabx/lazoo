@@ -182,6 +182,86 @@ pub struct UsageWindow {
     pub plan_type: Option<String>,
 }
 
+/// Version of the `provider.describe` result.
+pub const PROVIDER_DESCRIPTION_V1: u32 = 1;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderDescribeParams {
+    pub provider: String,
+    /// Absent or null is the harness's own login on this computer.
+    #[serde(default)]
+    pub account_id: Option<Uuid>,
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdentityState {
+    SignedIn,
+    SignedOut,
+    ActionNeeded,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdentityMethod {
+    Subscription,
+    ApiKey,
+}
+
+/// Who a login is. Returned to the owner only: never logged, stored or put on an event.
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderIdentity {
+    pub state: IdentityState,
+    pub method: Option<IdentityMethod>,
+    pub email: Option<String>,
+    pub organization: Option<String>,
+    pub plan: Option<String>,
+    /// Fixed Lazoo text, never harness output.
+    pub detail: Option<String>,
+}
+
+impl std::fmt::Debug for ProviderIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderIdentity")
+            .field("state", &self.state)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderModel {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub group: Option<String>,
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub is_default: bool,
+    pub older: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderDescription {
+    pub version: u32,
+    pub provider: String,
+    pub account_id: Option<Uuid>,
+    pub observed_at: String,
+    pub identity: ProviderIdentity,
+    pub models: Vec<ProviderModel>,
+    /// Why `models` is empty.
+    pub models_detail: Option<String>,
+    pub windows: Vec<UsageWindow>,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UsageBucketSize {

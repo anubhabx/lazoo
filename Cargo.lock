@@ -2245,11 +2245,11 @@ dependencies = [
 
 [[package]]
 name = "lazoo-crashing-daemon"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "lazoo-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "lazoo-ipc",
@@ -2271,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "lazoo-domain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lazoo-protocol",
  "serde",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "lazoo-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "hmac",
@@ -2302,7 +2302,7 @@ dependencies = [
 
 [[package]]
 name = "lazoo-job-containment"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lazoo-runtime",
  "serde_json",
@@ -2313,7 +2313,7 @@ dependencies = [
 
 [[package]]
 name = "lazoo-keeper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "lazoo-runtime",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "lazoo-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "lazoo-providers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agent-client-protocol",
  "bytes",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "lazoo-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -2378,18 +2378,18 @@ dependencies = [
 
 [[package]]
 name = "lazoo-session-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lazoo-runtime",
 ]
 
 [[package]]
 name = "lazoo-session-tree-fixture"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "lazoo-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "lazoo-domain",
@@ -2407,14 +2407,14 @@ dependencies = [
 
 [[package]]
 name = "lazoo-turn-transport-fixture"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "lazooctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "clap",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "lazood"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "chrono",

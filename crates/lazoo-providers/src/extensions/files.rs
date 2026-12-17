@@ -1,5 +1,5 @@
-use super::{ExposureMode, ExtensionError, SkillExposure, SkillInfo, portable_name, run_command};
-use lazoo_runtime::{LaunchEnvironment, OwnerSecurity, atomic_write};
+use super::{ExposureMode, ExtensionError, SkillExposure, SkillInfo, portable_name};
+use lazoo_runtime::{OwnerSecurity, atomic_write};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,7 +8,6 @@ use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
-    time::Duration,
 };
 
 pub const MAX_FILES: usize = 4096;
@@ -286,24 +285,11 @@ pub fn verify_exposure(exposure: &SkillExposure) -> Result<(), ExtensionError> {
     Ok(())
 }
 
+#[allow(clippy::unused_async)] // Kept async for callers; no child process is needed any more.
 pub async fn create_junction(path: &Path, target: &Path) -> Result<(), ExtensionError> {
     check_ancestors(path)?;
     check_ancestors(target)?;
-    let mut env = LaunchEnvironment::default();
-    env.set("LAZOO_JUNCTION_PATH", path);
-    env.set("LAZOO_JUNCTION_TARGET", target);
-    let shell = std::env::var_os("SystemRoot")
-        .map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from)
-        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:LAZOO_JUNCTION_PATH -Target $env:LAZOO_JUNCTION_TARGET | Out-Null"].map(str::to_owned);
-    run_command(
-        &shell,
-        &args,
-        path.parent().unwrap_or(target),
-        &env,
-        Duration::from_secs(10),
-    )
-    .await?;
+    lazoo_runtime::create_junction(path, target)?;
     if fs::canonicalize(path)? != fs::canonicalize(target)? {
         return Err(ExtensionError::Drift("junction read-back failed".into()));
     }
@@ -324,6 +310,8 @@ pub struct FileChange {
 pub struct SkillTransaction {
     pub changes: Vec<FileChange>,
     journal: PathBuf,
+    /// One backup directory per skill-root parent for the whole operation.
+    backup_roots: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl SkillTransaction {
@@ -331,6 +319,7 @@ impl SkillTransaction {
         let result = Self {
             changes: Vec::new(),
             journal,
+            backup_roots: BTreeMap::new(),
         };
         result.save()?;
         Ok(result)
@@ -375,15 +364,26 @@ impl SkillTransaction {
             _ => {}
         }
         fs::create_dir_all(path.parent().unwrap())?;
-        let backup_root = path
+        let backup_parent = path
             .parent()
             .and_then(Path::parent)
-            .ok_or(ExtensionError::Format)?
-            .join(format!(".lazoo-extension-backup-{}", uuid::Uuid::new_v4()));
-        protect_dir(&backup_root)?;
+            .ok_or(ExtensionError::Format)?;
+        let backup_root = self
+            .backup_roots
+            .entry(backup_parent.to_path_buf())
+            .or_insert_with(|| {
+                backup_parent.join(format!(".lazoo-extension-backup-{}", uuid::Uuid::new_v4()))
+            })
+            .clone();
+        if existing.is_some() {
+            protect_dir(&backup_root)?;
+        }
         let backup = backup_root.join(format!(
             "{}-{}",
-            chrono::Utc::now().timestamp_millis(),
+            path.file_name().map_or_else(
+                || "skill".into(),
+                |name| name.to_string_lossy().into_owned()
+            ),
             uuid::Uuid::new_v4()
         ));
         let after = tree
@@ -421,6 +421,10 @@ impl SkillTransaction {
                     fs::rename(&change.backup, &change.path)?;
                 }
             }
+        }
+        // Only empty directories go; anything left in one is still needed by the owner.
+        for root in self.backup_roots.values() {
+            let _ = fs::remove_dir(root);
         }
         Ok(())
     }
@@ -483,4 +487,82 @@ fn remove_created(change: &FileChange) -> Result<(), ExtensionError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(path: &Path) -> String {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("SKILL.md"), path.to_string_lossy().as_bytes()).unwrap();
+        tree_checksum(&read_tree(path).unwrap())
+    }
+
+    fn backups(parent: &Path) -> usize {
+        fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".lazoo-extension-backup-")
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn one_backup_directory_per_skill_root_parent_and_none_left_after_a_rollback() {
+        let temp = tempfile::tempdir().unwrap();
+        let (first, second) = (
+            temp.path().join("one/skills"),
+            temp.path().join("two/skills"),
+        );
+        let hashes: Vec<_> = [first.join("a"), first.join("b"), second.join("c")]
+            .iter()
+            .map(|p| folder(p))
+            .collect();
+        let mut transaction = SkillTransaction::new(temp.path().join("journal.json")).unwrap();
+        transaction
+            .replace(&first.join("a"), Some(&hashes[0]), None, None, None)
+            .await
+            .unwrap();
+        transaction
+            .replace(&first.join("b"), Some(&hashes[1]), None, None, None)
+            .await
+            .unwrap();
+        transaction
+            .replace(&second.join("c"), Some(&hashes[2]), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(backups(&temp.path().join("one")), 1);
+        assert_eq!(backups(&temp.path().join("two")), 1);
+        let (a, b) = (
+            &transaction.changes[0].backup,
+            &transaction.changes[1].backup,
+        );
+        assert_eq!(a.parent(), b.parent());
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with("a-"));
+        transaction.rollback().unwrap();
+        assert!(first.join("a/SKILL.md").is_file() && second.join("c/SKILL.md").is_file());
+        assert_eq!(
+            backups(&temp.path().join("one")) + backups(&temp.path().join("two")),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn creating_without_replacing_leaves_no_backup_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("target");
+        folder(&target);
+        let mut transaction = SkillTransaction::new(temp.path().join("journal.json")).unwrap();
+        let link = temp.path().join("one/skills/a");
+        transaction
+            .replace(&link, None, None, Some(&target), None)
+            .await
+            .unwrap();
+        assert_eq!(backups(&temp.path().join("one")), 0);
+        transaction.commit().unwrap();
+    }
 }

@@ -1,0 +1,270 @@
+//! `skill.adopt`: move skills that live as plain folders in the harnesses' personal skill roots
+//! into Lazoo's library, leaving a link in every place that held one. The filesystem work is the
+//! ordinary skill transaction; this module decides what that transaction contains.
+use super::{
+    App, extension_error, invalid_params,
+    inventory::inventory,
+    parse, root_owner,
+    skills::{PreparedSkillMutation, Replaced},
+};
+use lazoo_protocol::RpcError;
+use lazoo_providers::extensions::{
+    ExposureMode, ExtensionError, FileChange, FileTree, HarnessHome, LibrarySkill, SkillExposure,
+    SkillLibrary, SkillSource, check_ancestors, is_link, portable_name, read_tree, skill_info,
+    tree_checksum,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+const MAX_ITEMS: usize = 256;
+const CHANGED: &str = "a skill changed since it was listed; refresh and try again";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdoptParams {
+    items: Vec<AdoptItem>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdoptItem {
+    name: String,
+    path: PathBuf,
+    checksum: String,
+}
+
+/// An adoptable inventory entry, as far as adoption needs it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Seen {
+    name: String,
+    path: PathBuf,
+    canonical_path: PathBuf,
+    kind: String,
+    checksum: Option<String>,
+}
+
+fn drift(message: &str) -> RpcError {
+    extension_error(ExtensionError::Drift(message.into()))
+}
+
+/// What the transaction will contain, built up item by item.
+struct Plan {
+    after: SkillLibrary,
+    trees: Vec<(PathBuf, Option<String>, Option<FileTree>)>,
+    replaces: BTreeMap<PathBuf, Replaced>,
+}
+
+impl App {
+    pub(super) fn prepare_adopt(&self, params: Value) -> Result<PreparedSkillMutation, RpcError> {
+        let request: AdoptParams = parse(params)?;
+        let (_, before) = self.check_extension_revision(request.expected_revision)?;
+        if request.items.is_empty()
+            || request.items.len() > MAX_ITEMS
+            || request
+                .items
+                .iter()
+                .map(|item| &item.name)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != request.items.len()
+            || request.items.iter().any(|item| !portable_name(&item.name))
+        {
+            return Err(invalid_params(
+                "adopt 1..256 skills with unique portable names",
+            ));
+        }
+        let homes = self.extension_homes()?;
+        let (listed, _) = inventory(&homes, &before);
+        let adoptable: Vec<Seen> = listed
+            .into_iter()
+            .filter(|entry| entry["adoptable"] == true)
+            .filter_map(|entry| serde_json::from_value(entry).ok())
+            .collect();
+        let mut plan = Plan {
+            after: before.clone(),
+            trees: Vec::new(),
+            replaces: BTreeMap::new(),
+        };
+        for item in &request.items {
+            let kept =
+                fs::canonicalize(&item.path).map_err(|_| drift("the skill folder is missing"))?;
+            let copies: Vec<&Seen> = adoptable.iter().filter(|e| e.name == item.name).collect();
+            if !copies.iter().any(|e| {
+                e.canonical_path == kept && e.checksum.as_deref() == Some(item.checksum.as_str())
+            }) {
+                return Err(drift(CHANGED));
+            }
+            self.adopt_content(item, &kept, &copies, &before, &mut plan)?;
+            self.adopt_places(item, &copies, &homes, &mut plan)?;
+        }
+        plan.after
+            .library
+            .sort_by(|a, b| a.info.name.cmp(&b.info.name));
+        Ok(PreparedSkillMutation {
+            revision: request.expected_revision,
+            before,
+            after: plan.after,
+            trees: plan.trees,
+            preview_id: None,
+            replaces: plan.replaces,
+        })
+    }
+
+    /// The library gets the kept copy, unless it already holds identical content.
+    fn adopt_content(
+        &self,
+        item: &AdoptItem,
+        kept: &Path,
+        copies: &[&Seen],
+        before: &SkillLibrary,
+        plan: &mut Plan,
+    ) -> Result<(), RpcError> {
+        let library_path = self.library_path(&item.name);
+        match before.library.iter().find(|s| s.info.name == item.name) {
+            Some(old) if old.info.checksum != item.checksum => Err(RpcError {
+                code: "LZ-SKILL-CONFLICT".into(),
+                message: "the library already holds different content under this name".into(),
+                data: None,
+            }),
+            Some(old) => {
+                // Only the links are new.
+                let present = read_tree(&library_path).map_err(extension_error)?;
+                if tree_checksum(&present) == old.info.checksum {
+                    Ok(())
+                } else {
+                    Err(drift("library content was edited"))
+                }
+            }
+            None => {
+                let tree = read_tree(kept).map_err(extension_error)?;
+                let info = skill_info(PathBuf::new(), &tree);
+                if info.checksum != item.checksum
+                    || !info.problems.is_empty()
+                    || info.name != item.name
+                {
+                    return Err(drift(CHANGED));
+                }
+                let origin = copies
+                    .iter()
+                    .find(|e| e.canonical_path == kept && e.kind == "real-dir")
+                    .map_or_else(|| kept.to_path_buf(), |e| e.path.clone());
+                plan.after.library.push(LibrarySkill {
+                    info,
+                    source: SkillSource {
+                        source: origin.to_string_lossy().into_owned(),
+                        source_kind: "local".into(),
+                        git_ref: None,
+                    },
+                    resolved_revision: None,
+                    revision: 1,
+                    adopted: true,
+                });
+                plan.trees.push((library_path, None, Some(tree)));
+                Ok(())
+            }
+        }
+    }
+
+    /// Every place that held the name becomes a link to the library folder.
+    fn adopt_places(
+        &self,
+        item: &AdoptItem,
+        copies: &[&Seen],
+        homes: &[HarnessHome],
+        plan: &mut Plan,
+    ) -> Result<(), RpcError> {
+        // Links first: a link is repointed while the folder it leads to is still in place.
+        let mut places = copies.to_vec();
+        places.sort_by_key(|e| (e.kind == "real-dir", e.path.clone()));
+        places.dedup_by(|a, b| a.path == b.path);
+        for place in places {
+            let root = place
+                .path
+                .parent()
+                .ok_or_else(|| invalid_params("skill folder has no parent"))?;
+            check_ancestors(root).map_err(extension_error)?;
+            let (owner, shared) = root_owner(homes, root).ok_or_else(|| {
+                invalid_params("skill folder is outside every personal skill root")
+            })?;
+            let original = if place.kind == "link" {
+                Replaced {
+                    expected: "link".into(),
+                    owned: Some(place.canonical_path.clone()),
+                }
+            } else {
+                Replaced {
+                    expected: place.checksum.clone().ok_or_else(|| drift(CHANGED))?,
+                    owned: None,
+                }
+            };
+            plan.replaces.insert(place.path.clone(), original);
+            plan.after.exposures.retain(|e| e.path != place.path);
+            plan.after.exposures.push(SkillExposure {
+                name: item.name.clone(),
+                target: owner.target.clone(),
+                path: place.path.clone(),
+                mode: ExposureMode::Link,
+                checksum: item.checksum.clone(),
+                library_path: self.library_path(&item.name),
+                shared,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Splits the originals an adoption moved aside: links and folders whose content is now in the
+/// library are redundant (with the content hash that proves it); the rest are listed for the owner.
+pub(super) fn classify_backups(
+    changes: &[FileChange],
+    after: &SkillLibrary,
+) -> (Vec<(PathBuf, Option<String>)>, Vec<PathBuf>) {
+    let mut redundant = Vec::new();
+    let mut kept = Vec::new();
+    for change in changes {
+        let Some(before) = &change.before else {
+            continue;
+        };
+        if before == "link" {
+            redundant.push((change.backup.clone(), None));
+        } else if after
+            .exposures
+            .iter()
+            .any(|e| e.path == change.path && &e.checksum == before)
+        {
+            redundant.push((change.backup.clone(), Some(before.clone())));
+        } else {
+            kept.push(change.backup.clone());
+        }
+    }
+    (redundant, kept)
+}
+
+/// Best effort: whatever cannot be shown redundant, or fails to go, simply stays.
+pub(super) fn discard_backups(redundant: &[(PathBuf, Option<String>)]) {
+    let mut roots = BTreeSet::new();
+    for (backup, hash) in redundant {
+        let Ok(meta) = fs::symlink_metadata(backup) else {
+            continue;
+        };
+        if is_link(&meta) {
+            // The junction itself, never what it points at.
+            let _ = fs::remove_dir(backup);
+        } else if let Some(hash) = hash
+            && read_tree(backup).is_ok_and(|tree| tree_checksum(&tree) == *hash)
+        {
+            let _ = fs::remove_dir_all(backup);
+        }
+        roots.extend(backup.parent().map(std::path::Path::to_path_buf));
+    }
+    for root in roots {
+        let _ = fs::remove_dir(root);
+    }
+}
