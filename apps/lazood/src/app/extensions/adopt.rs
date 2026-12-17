@@ -142,50 +142,43 @@ impl App {
         plan: &mut Plan,
     ) -> Result<(), RpcError> {
         let library_path = self.library_path(&item.name);
-        match before.library.iter().find(|s| s.info.name == item.name) {
-            Some(old) => {
-                // Only the links are new.
-                let present = read_tree(&library_path).map_err(extension_error)?;
-                if tree_checksum(&present) == old.info.checksum {
-                    Ok(())
-                } else {
-                    Err(drift("library content was edited"))
-                }
-            }
-            None => {
-                let tree = read_tree(kept).map_err(extension_error)?;
-                plan.bytes += tree.values().map(Vec::len).sum::<usize>();
-                if plan.bytes > MAX_TOTAL_BYTES {
-                    return Err(extension_error(ExtensionError::Limit(
-                        "256 MiB of skills at once; bring them in smaller groups",
-                    )));
-                }
-                let info = skill_info(PathBuf::new(), &tree);
-                if info.checksum != item.checksum
-                    || !info.problems.is_empty()
-                    || info.name != item.name
-                {
-                    return Err(drift(CHANGED));
-                }
-                let origin = copies
-                    .iter()
-                    .find(|e| e.canonical_path == kept && e.kind == "real-dir")
-                    .map_or_else(|| kept.to_path_buf(), |e| e.path.clone());
-                plan.after.library.push(LibrarySkill {
-                    info,
-                    source: SkillSource {
-                        source: origin.to_string_lossy().into_owned(),
-                        source_kind: "local".into(),
-                        git_ref: None,
-                    },
-                    resolved_revision: None,
-                    revision: 1,
-                    adopted: true,
-                });
-                plan.trees.push((library_path, None, Some(tree)));
+        if let Some(old) = before.library.iter().find(|s| s.info.name == item.name) {
+            // Only the links are new.
+            let present = read_tree(&library_path).map_err(extension_error)?;
+            return if tree_checksum(&present) == old.info.checksum {
                 Ok(())
-            }
+            } else {
+                Err(drift("library content was edited"))
+            };
         }
+        let tree = read_tree(kept).map_err(extension_error)?;
+        plan.bytes += tree.values().map(Vec::len).sum::<usize>();
+        if plan.bytes > MAX_TOTAL_BYTES {
+            return Err(extension_error(ExtensionError::Limit(
+                "256 MiB of skills at once; bring them in smaller groups",
+            )));
+        }
+        let info = skill_info(PathBuf::new(), &tree);
+        if info.checksum != item.checksum || !info.problems.is_empty() || info.name != item.name {
+            return Err(drift(CHANGED));
+        }
+        let origin = copies
+            .iter()
+            .find(|e| e.canonical_path == kept && e.kind == "real-dir")
+            .map_or_else(|| kept.to_path_buf(), |e| e.path.clone());
+        plan.after.library.push(LibrarySkill {
+            info,
+            source: SkillSource {
+                source: origin.to_string_lossy().into_owned(),
+                source_kind: "local".into(),
+                git_ref: None,
+            },
+            resolved_revision: None,
+            revision: 1,
+            adopted: true,
+        });
+        plan.trees.push((library_path, None, Some(tree)));
+        Ok(())
     }
 
     /// Every place that held the name becomes a link to the library folder.
