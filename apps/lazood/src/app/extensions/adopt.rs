@@ -22,6 +22,8 @@ use std::{
 };
 
 const MAX_ITEMS: usize = 256;
+/// Every adopted tree is held in memory until the transaction writes it.
+const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 const CHANGED: &str = "a skill changed since it was listed; refresh and try again";
 
 #[derive(Deserialize)]
@@ -59,6 +61,7 @@ struct Plan {
     after: SkillLibrary,
     trees: Vec<(PathBuf, Option<String>, Option<FileTree>)>,
     replaces: BTreeMap<PathBuf, Replaced>,
+    bytes: usize,
 }
 
 impl App {
@@ -91,8 +94,20 @@ impl App {
             after: before.clone(),
             trees: Vec::new(),
             replaces: BTreeMap::new(),
+            bytes: 0,
         };
         for item in &request.items {
+            if before
+                .library
+                .iter()
+                .any(|s| s.info.name == item.name && s.info.checksum != item.checksum)
+            {
+                return Err(RpcError {
+                    code: "LZ-SKILL-CONFLICT".into(),
+                    message: "the library already holds different content under this name".into(),
+                    data: None,
+                });
+            }
             let kept =
                 fs::canonicalize(&item.path).map_err(|_| drift("the skill folder is missing"))?;
             let copies: Vec<&Seen> = adoptable.iter().filter(|e| e.name == item.name).collect();
@@ -128,11 +143,6 @@ impl App {
     ) -> Result<(), RpcError> {
         let library_path = self.library_path(&item.name);
         match before.library.iter().find(|s| s.info.name == item.name) {
-            Some(old) if old.info.checksum != item.checksum => Err(RpcError {
-                code: "LZ-SKILL-CONFLICT".into(),
-                message: "the library already holds different content under this name".into(),
-                data: None,
-            }),
             Some(old) => {
                 // Only the links are new.
                 let present = read_tree(&library_path).map_err(extension_error)?;
@@ -144,6 +154,12 @@ impl App {
             }
             None => {
                 let tree = read_tree(kept).map_err(extension_error)?;
+                plan.bytes += tree.values().map(Vec::len).sum::<usize>();
+                if plan.bytes > MAX_TOTAL_BYTES {
+                    return Err(extension_error(ExtensionError::Limit(
+                        "256 MiB of skills at once; bring them in smaller groups",
+                    )));
+                }
                 let info = skill_info(PathBuf::new(), &tree);
                 if info.checksum != item.checksum
                     || !info.problems.is_empty()
@@ -220,12 +236,18 @@ impl App {
     }
 }
 
+/// An original that can go, and for a folder the library copy and hash that prove it.
+pub(super) struct Redundant {
+    backup: PathBuf,
+    library: Option<(PathBuf, String)>,
+}
+
 /// Splits the originals an adoption moved aside: links and folders whose content is now in the
-/// library are redundant (with the content hash that proves it); the rest are listed for the owner.
+/// library are redundant; the rest are listed for the owner.
 pub(super) fn classify_backups(
     changes: &[FileChange],
     after: &SkillLibrary,
-) -> (Vec<(PathBuf, Option<String>)>, Vec<PathBuf>) {
+) -> (Vec<Redundant>, Vec<PathBuf>) {
     let mut redundant = Vec::new();
     let mut kept = Vec::new();
     for change in changes {
@@ -233,13 +255,19 @@ pub(super) fn classify_backups(
             continue;
         };
         if before == "link" {
-            redundant.push((change.backup.clone(), None));
-        } else if after
+            redundant.push(Redundant {
+                backup: change.backup.clone(),
+                library: None,
+            });
+        } else if let Some(exposure) = after
             .exposures
             .iter()
-            .any(|e| e.path == change.path && &e.checksum == before)
+            .find(|e| e.path == change.path && &e.checksum == before)
         {
-            redundant.push((change.backup.clone(), Some(before.clone())));
+            redundant.push(Redundant {
+                backup: change.backup.clone(),
+                library: Some((exposure.library_path.clone(), before.clone())),
+            });
         } else {
             kept.push(change.backup.clone());
         }
@@ -247,18 +275,21 @@ pub(super) fn classify_backups(
     (redundant, kept)
 }
 
-/// Best effort: whatever cannot be shown redundant, or fails to go, simply stays.
-pub(super) fn discard_backups(redundant: &[(PathBuf, Option<String>)]) {
+/// Best effort: whatever cannot be shown redundant, or fails to go, simply stays. The library is
+/// read again here, because an editor can save through a link while the adoption runs.
+pub(super) fn discard_backups(redundant: &[Redundant]) {
+    let holds = |path: &Path, hash: &str| read_tree(path).is_ok_and(|t| tree_checksum(&t) == hash);
     let mut roots = BTreeSet::new();
-    for (backup, hash) in redundant {
+    for Redundant { backup, library } in redundant {
         let Ok(meta) = fs::symlink_metadata(backup) else {
             continue;
         };
         if is_link(&meta) {
             // The junction itself, never what it points at.
             let _ = fs::remove_dir(backup);
-        } else if let Some(hash) = hash
-            && read_tree(backup).is_ok_and(|tree| tree_checksum(&tree) == *hash)
+        } else if let Some((copy, hash)) = library
+            && holds(backup, hash)
+            && holds(copy, hash)
         {
             let _ = fs::remove_dir_all(backup);
         }
@@ -266,5 +297,33 @@ pub(super) fn discard_backups(redundant: &[(PathBuf, Option<String>)]) {
     }
     for root in roots {
         let _ = fs::remove_dir(root);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_original_goes_only_while_the_library_still_holds_its_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = temp.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("SKILL.md"), "original").unwrap();
+            path
+        };
+        let (edited, intact) = (folder("library/edited"), folder("library/intact"));
+        let (first, second) = (folder("backups/edited"), folder("backups/intact"));
+        let hash = tree_checksum(&read_tree(&first).unwrap());
+        // An editor saved through a link after the adoption compared the two.
+        fs::write(edited.join("SKILL.md"), "changed meanwhile").unwrap();
+        let redundant = |backup: &Path, copy: PathBuf| Redundant {
+            backup: backup.to_path_buf(),
+            library: Some((copy, hash.clone())),
+        };
+        discard_backups(&[redundant(&first, edited), redundant(&second, intact)]);
+        assert!(first.join("SKILL.md").is_file());
+        assert!(!second.exists());
     }
 }

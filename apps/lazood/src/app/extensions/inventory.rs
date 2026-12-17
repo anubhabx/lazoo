@@ -13,6 +13,9 @@ use std::{
     time::SystemTime,
 };
 
+/// Adopting it would need a choice between two versions, so it is left where it is.
+const LIBRARY_DIFFERS: &str = "a different version of this skill is already in the library";
+
 impl App {
     pub(super) fn skill_list(&self) -> Result<Value, RpcError> {
         let (state, library) = self.extension_library()?;
@@ -249,6 +252,11 @@ fn scan(
                 }
                 if !context.parent_is_plain(path) {
                     entry_problems.push("skill folder sits behind a link".into());
+                }
+                if context.library.library.iter().any(|s| {
+                    s.info.name == folder.info.name && s.info.checksum != folder.info.checksum
+                }) {
+                    entry_problems.push(LIBRARY_DIFFERS.into());
                 }
                 // A junction only counts when it leads to a real folder in a personal root.
                 adoptable = entry_problems.is_empty()

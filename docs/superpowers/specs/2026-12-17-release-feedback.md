@@ -64,6 +64,8 @@ call before the first change.
 root whose folder name is the skill name, complete checksum, not managed. `.system` is `harness`,
 Claude's `synced/` is `synced`, a skill deeper inside another folder is `collection`; `.trash` is not
 scanned. `duplicate` is true only when one harness sees one name at two different canonical paths.
+A name whose library copy differs is not adoptable and says so in `problems`. One call takes at most
+256 MiB. `skill.unexpose` also accepts `paths`, to remove exactly the links a dialog names.
 `SkillExposure` gains `shared: boolean`: the link sits in a folder several harnesses read
 (`~/.agents/skills`, or `~/.claude/skills` for OpenCode), so removing it affects all of them.
 

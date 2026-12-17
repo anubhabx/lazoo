@@ -223,7 +223,7 @@ describe("Skills page", () => {
     await waitFor(() =>
       expect(bridge.callsTo("skill.unexpose")[0]).toEqual({
         name: "code-review",
-        providers: ["codex"],
+        paths: [skillExposure("code-review", "codex").path],
         expectedRevision: 7,
       }),
     );
@@ -1127,8 +1127,65 @@ describe("Library skills in shared folders", () => {
     await waitFor(() =>
       expect(bridge.callsTo("skill.unexpose")[0]).toEqual({
         name: "shared-skill",
-        providers: ["codex"],
+        paths: [`${AGENTS}\\shared-skill`],
         expectedRevision: 7,
+      }),
+    );
+  });
+
+  test("removing a shared link names only its own readers and leaves the harness's own link", async () => {
+    // Adopted from ~/.agents/skills and from Codex's own folder; Codex owns both links.
+    const own = `${EXT_HOME}\\.codex\\skills\\both`;
+    const lib = `${EXT_HOME}\\lib`;
+    const bridge = skillBridge();
+    bridge.on("skill.list", () =>
+      skillList({
+        library: [librarySkill("both")],
+        exposures: [
+          skillExposure("both", "codex", {
+            path: `${AGENTS}\\both`,
+            shared: true,
+          }),
+          skillExposure("both", "codex", { path: own }),
+        ],
+        inventory: [
+          place("both", "codex", AGENTS, lib, { managed: true }),
+          place("both", "github-copilot", AGENTS, lib, { managed: true }),
+          place("both", "codex", `${EXT_HOME}\\.codex\\skills`, lib, {
+            managed: true,
+            alsoVisibleTo: [personal("claude-code")],
+          }),
+        ],
+      }),
+    );
+    bridge.on("skill.unexpose", () => skillOutcome("skill.unexpose"));
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    await user.click(
+      await screen.findByRole("button", { name: "More for both" }),
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: "Remove from shared folder" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove both from the shared folder",
+    });
+    expect(dialog).not.toHaveTextContent("Claude Code");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove from shared folder" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("skill.unexpose")[0]).toMatchObject({
+        paths: [`${AGENTS}\\both`],
+      }),
+    );
+    // Codex's own switch controls only its own link.
+    await user.click(
+      await screen.findByRole("button", { name: "Codex for both" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("skill.unexpose")[1]).toMatchObject({
+        paths: [own],
       }),
     );
   });

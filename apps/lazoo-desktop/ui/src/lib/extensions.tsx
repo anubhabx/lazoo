@@ -177,6 +177,8 @@ export interface ComputerSkill {
   adoptable: boolean;
   /** The daemon says it cannot be moved: it stays where it is. */
   held: boolean;
+  /** Why, when the daemon gave a reason. */
+  reason: string | null;
   /** Folders that become links when the skill is brought in. */
   folders: number;
 }
@@ -250,6 +252,7 @@ export function groupComputerSkills(
         differ: new Set(kept.map((c) => c.checksum)).size > 1,
         adoptable: known && kept.length > 0,
         held: known && kept.length === 0,
+        reason: entries.find((e) => e.problems.length)?.problems[0] ?? null,
         folders: new Set(
           entries
             .filter((e) => copies.has(pathKey(e.canonicalPath)))

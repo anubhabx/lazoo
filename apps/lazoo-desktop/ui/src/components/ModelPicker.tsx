@@ -181,23 +181,30 @@ export function EffortPicker({
   const options = chosen?.efforts.length
     ? chosen.efforts
     : (EFFORTS[provider] ?? []);
-  const settled = data !== null || error !== null;
   const latest = useRef(onChange);
   latest.current = onChange;
-  // A model that cannot take the chosen effort drops back to the default.
+  const subject = `${provider}|${model}`;
+  const settledFor = useRef(subject);
+  // Choosing a model that cannot take the effort drops it to the default. A saved effort is
+  // never dropped on opening a form, or because the list could not be read.
   useEffect(() => {
-    if (settled && value && !options.includes(value)) latest.current("");
-  }, [settled, value, options]);
+    if (settledFor.current === subject || (!data && !error)) return;
+    settledFor.current = subject;
+    if (data && value && !options.includes(value)) latest.current("");
+  }, [subject, data, error, value, options]);
 
   return (
     <select
       id={id}
       className={`select ${size === "sm" ? "select--sm" : ""}`}
-      value={options.includes(value) ? value : ""}
-      disabled={!options.length}
+      value={value}
+      disabled={!options.length && !value}
       onChange={(event) => onChange(event.target.value)}
     >
       <option value="">Harness default</option>
+      {value && !options.includes(value) ? (
+        <option value={value}>{`${value} (not offered for this model)`}</option>
+      ) : null}
       {options.map((effort) => (
         <option key={effort} value={effort}>
           {chosen?.defaultEffort === effort ? `${effort} (default)` : effort}

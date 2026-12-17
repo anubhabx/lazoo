@@ -59,7 +59,11 @@ struct ExposeParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UnexposeParams {
     name: String,
+    /// Everything these harnesses hold under the name, or exactly the links in `paths`.
+    #[serde(default)]
     providers: Vec<ProviderKind>,
+    #[serde(default)]
+    paths: Vec<PathBuf>,
     expected_revision: u64,
 }
 #[derive(Deserialize)]
@@ -205,12 +209,22 @@ impl App {
             "skill.unexpose" => {
                 let request: UnexposeParams = parse(params)?;
                 let (_, before) = self.check_extension_revision(request.expected_revision)?;
-                if request.providers.is_empty() {
-                    return Err(invalid_params("providers must not be empty"));
+                if request.providers.is_empty() == request.paths.is_empty() {
+                    return Err(invalid_params("name either providers or paths"));
+                }
+                if request.paths.iter().any(|path| {
+                    !before
+                        .exposures
+                        .iter()
+                        .any(|e| e.name == request.name && &e.path == path)
+                }) {
+                    return Err(invalid_params("a path is not a link of this skill"));
                 }
                 let mut after = before.clone();
                 after.exposures.retain(|e| {
-                    e.name != request.name || !request.providers.contains(&e.target.provider)
+                    e.name != request.name
+                        || !(request.providers.contains(&e.target.provider)
+                            || request.paths.contains(&e.path))
                 });
                 PreparedSkillMutation {
                     revision: request.expected_revision,

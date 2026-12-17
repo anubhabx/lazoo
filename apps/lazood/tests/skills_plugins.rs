@@ -1106,17 +1106,31 @@ async fn adoption_links_to_identical_library_content_and_refuses_different_conte
     let library = temp.path().join("data/extensions/library/alpha");
 
     plain(&agents, "alpha", "different");
+    plain(&agents, "beta", "unrelated");
     let list = rpc(&app, "skill.list", json!({})).await;
+    // It is not offered, so it cannot sink a batch that brings in everything else.
+    let alpha = entries(&list, "alpha")[0];
+    assert_eq!(alpha["adoptable"], false);
+    assert_eq!(
+        alpha["problems"][0],
+        "a different version of this skill is already in the library"
+    );
+    let offered: Vec<_> = adopt_items(&list)
+        .iter()
+        .map(|item| item["name"].clone())
+        .collect();
+    assert_eq!(offered, ["beta"]);
     rpc_error(
         &app,
         "skill.adopt",
-        json!({"items":adopt_items(&list),"expectedRevision":2}),
+        json!({"items":[{"name":"alpha","path":alpha["canonicalPath"],"checksum":alpha["checksum"]}],"expectedRevision":2}),
         "LZ-SKILL-CONFLICT",
     )
     .await;
     assert!(!is_link(
         &std::fs::symlink_metadata(agents.join("alpha")).unwrap()
     ));
+    std::fs::remove_dir_all(agents.join("beta")).unwrap();
 
     plain(&agents, "alpha", "held");
     let list = rpc(&app, "skill.list", json!({})).await;
@@ -1133,6 +1147,34 @@ async fn adoption_links_to_identical_library_content_and_refuses_different_conte
         "the library copy was not replaced"
     );
     assert!(adopted["library"][0].get("adopted").is_none());
+}
+
+#[tokio::test]
+async fn unexpose_by_path_removes_only_that_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, home) = test_app(&temp);
+    // Codex reads both folders and is recorded as the owner of both links.
+    let (agents, codex) = (home.join(".agents/skills"), home.join(".codex/skills"));
+    for root in [&agents, &codex] {
+        plain(root, "alpha", "same");
+    }
+    let list = rpc(&app, "skill.list", json!({})).await;
+    rpc(
+        &app,
+        "skill.adopt",
+        json!({"items":adopt_items(&list),"expectedRevision":1}),
+    )
+    .await;
+    let gone = json!({"name":"alpha","paths":[agents.join("alpha")],"expectedRevision":2});
+    let done = rpc(&app, "skill.unexpose", gone.clone()).await;
+    assert_eq!(done["outcome"]["status"], "applied", "{done}");
+    assert!(!agents.join("alpha").exists());
+    assert!(codex.join("alpha/SKILL.md").is_file());
+    for (bad, revision) in [(gone, 3), (json!({"name":"alpha"}), 3)] {
+        let mut bad = bad;
+        bad["expectedRevision"] = json!(revision);
+        rpc_error(&app, "skill.unexpose", bad, "LZ-INVALID-PARAMS").await;
+    }
 }
 
 #[tokio::test]

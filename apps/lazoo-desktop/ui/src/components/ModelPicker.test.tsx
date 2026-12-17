@@ -233,6 +233,21 @@ describe("EffortPicker", () => {
     await waitFor(() => expect(optionNames(select)).toContain("max"));
   });
 
+  test("a saved effort the model does not list is kept and shown, not cleared on opening", async () => {
+    render(
+      <Harness
+        bridge={bridgeWith(described())}
+        initial="gpt-6.2-sol"
+        effort="ultra"
+      />,
+    );
+    const select = await screen.findByLabelText("Effort");
+    await waitFor(() => expect(optionNames(select)).toContain("high"));
+    expect(select).toHaveValue("ultra");
+    expect(select).toHaveTextContent("ultra (not offered for this model)");
+    expect(screen.getByTestId("chosen")).toHaveTextContent("gpt-6.2-sol|ultra");
+  });
+
   test("an effort the chosen model cannot take is reset to the harness default", async () => {
     const user = userEvent.setup();
     render(

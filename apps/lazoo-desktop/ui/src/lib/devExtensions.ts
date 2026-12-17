@@ -528,16 +528,19 @@ export function createExtensionHandlers(
     },
     "skill.unexpose": (params) => {
       checkRevision(params.expectedRevision);
-      const providers = params.providers as string[];
+      const providers = (params.providers ?? []) as string[];
       // A link in a shared folder goes for every harness that reads it.
-      const shared = exposures
-        .filter(
-          (entry) =>
-            entry.name === params.name &&
-            entry.shared &&
-            providers.includes(entry.target.provider),
-        )
-        .map((entry) => entry.path);
+      const shared = [
+        ...((params.paths ?? []) as string[]),
+        ...exposures
+          .filter(
+            (entry) =>
+              entry.name === params.name &&
+              entry.shared &&
+              providers.includes(entry.target.provider),
+          )
+          .map((entry) => entry.path),
+      ];
       exposures = exposures.filter(
         (entry) =>
           entry.name !== params.name ||

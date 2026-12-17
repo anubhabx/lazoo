@@ -165,7 +165,11 @@ export function AccountsPage() {
   }
 
   function runsOut(value: "stay" | "priority" | "balanced") {
-    const order = members.map((account) => account.spec.id);
+    // The account in use now stays first in line.
+    const inUse = policy.mode === "pinned" ? policy.accountId : null;
+    const order = members
+      .map((account) => account.spec.id)
+      .sort((a, b) => Number(b === inUse) - Number(a === inUse));
     if (value === "stay")
       void setPolicy("pinned", enabled[0]?.spec.id ?? null, order);
     else void setPolicy(value, null, order);

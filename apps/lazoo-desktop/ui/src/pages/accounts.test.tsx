@@ -326,6 +326,25 @@ describe("Accounts page", () => {
     );
   });
 
+  test("the account in use stays first when switching is turned on", async () => {
+    const { bridge } = accountsBridge(
+      [WORK, PERSONAL],
+      policy("pinned", { accountId: "acc-2", order: ["acc-1", "acc-2"] }),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    await user.selectOptions(
+      await screen.findByLabelText("When it runs out"),
+      "Switch to the next account",
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("provider.accounts.policy")[0]).toMatchObject({
+        mode: "priority",
+        order: ["acc-2", "acc-1"],
+      }),
+    );
+  });
+
   test("a rotation lists accounts in order and 'Stay on this account' goes back to a pin", async () => {
     const { bridge } = accountsBridge(
       [WORK, PERSONAL],

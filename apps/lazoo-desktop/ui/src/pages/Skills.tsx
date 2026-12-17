@@ -172,34 +172,62 @@ interface SharedFolder {
   exposure: SkillExposure;
 }
 
-/** The harnesses that reach a library skill through a folder several of them read. */
+/** Every harness that reads the folder a link sits in. */
+function readersOf(exposure: SkillExposure, list: SkillListResult): string[] {
+  const readers = new Set([exposure.target.provider]);
+  for (const entry of list.inventory)
+    if (pathKey(entry.path) === pathKey(exposure.path))
+      readers.add(entry.provider);
+  return EXTENSION_PROVIDERS.filter((provider) => readers.has(provider));
+}
+
+/** The links a harness's switch controls: its own folder's, never one other harnesses share. */
+function ownLinks(
+  skill: LibrarySkill,
+  list: SkillListResult,
+  provider: string,
+): SkillExposure[] {
+  const own = new Set(
+    list.targets
+      .filter((target) => target.target.provider === provider)
+      .map((target) => pathKey(target.exposureDirectory ?? "")),
+  );
+  return list.exposures.filter(
+    (entry) =>
+      entry.name === skill.name &&
+      entry.target.provider === provider &&
+      (!entry.shared || own.has(pathKey(parentPath(entry.path)))),
+  );
+}
+
+/** The links in folders no single harness owns, such as `~/.agents/skills`; one per folder. */
+function sharedLinks(
+  skill: LibrarySkill,
+  list: SkillListResult,
+): SharedFolder[] {
+  return list.exposures
+    .filter(
+      (entry) =>
+        entry.name === skill.name &&
+        entry.shared &&
+        !ownLinks(skill, list, entry.target.provider).includes(entry),
+    )
+    .map((exposure) => ({
+      folder: homePath(parentPath(exposure.path)).replaceAll("\\", "/"),
+      providers: readersOf(exposure, list),
+      exposure,
+    }));
+}
+
+/** The shared folder each harness reaches a library skill through, if it does. */
 function sharedFolders(
   skill: LibrarySkill,
   list: SkillListResult,
 ): Map<string, SharedFolder> {
   const found = new Map<string, SharedFolder>();
-  for (const exposure of list.exposures) {
-    if (exposure.name !== skill.name || !exposure.shared) continue;
-    const readers = new Set([exposure.target.provider]);
-    for (const entry of list.inventory) {
-      if (
-        entry.name !== skill.name ||
-        pathKey(entry.path) !== pathKey(exposure.path)
-      )
-        continue;
-      readers.add(entry.provider);
-      for (const target of entry.alsoVisibleTo) readers.add(target.provider);
-    }
-    const shared = {
-      folder: homePath(parentPath(exposure.path)).replaceAll("\\", "/"),
-      providers: EXTENSION_PROVIDERS.filter((provider) =>
-        readers.has(provider),
-      ),
-      exposure,
-    };
+  for (const shared of sharedLinks(skill, list))
     for (const provider of shared.providers)
       if (!found.has(provider)) found.set(provider, shared);
-  }
   return found;
 }
 
@@ -334,26 +362,36 @@ export function SkillsPage() {
     }
   }
 
-  async function toggle(skill: LibrarySkill, provider: string, on: boolean) {
+  async function change(method: string, params: Record<string, unknown>) {
     if (!list) return;
     setWorking(true);
     setBulkNote(null);
-    const base = { name: skill.name, expectedRevision: list.revision };
     const result = await attempt(() =>
-      on
-        ? bridge.call<SkillMutationResult>("skill.expose", {
-            ...base,
-            providers: [provider],
-            mode: modeFor(skill.name, list),
-          })
-        : bridge.call<SkillMutationResult>("skill.unexpose", {
-            ...base,
-            providers: [provider],
-          }),
+      bridge.call<SkillMutationResult>(method, {
+        ...params,
+        expectedRevision: list.revision,
+      }),
     );
     setWorking(false);
     if (result.ok) onApplied(result.value.outcome);
     else onFailure(result.error);
+  }
+
+  /** Removes exactly the links named, never everything a harness has under that name. */
+  const unlink = (skill: LibrarySkill, links: SkillExposure[]) =>
+    change("skill.unexpose", {
+      name: skill.name,
+      paths: links.map((entry) => entry.path),
+    });
+
+  async function toggle(skill: LibrarySkill, provider: string, on: boolean) {
+    if (!list) return;
+    if (!on) return unlink(skill, ownLinks(skill, list, provider));
+    return change("skill.expose", {
+      name: skill.name,
+      providers: [provider],
+      mode: modeFor(skill.name, list),
+    });
   }
 
   /** Turn one harness on for several skills, one call each, stopping at the first failure. */
@@ -674,9 +712,9 @@ export function SkillsPage() {
         target={unsharing}
         blocked={blocked}
         onClose={() => setUnsharing(null)}
-        onConfirm={(skill, provider) => {
+        onConfirm={(skill, link) => {
           setUnsharing(null);
-          void toggle(skill, provider, false);
+          void unlink(skill, [link]);
         }}
       />
     </Page>
@@ -713,7 +751,7 @@ const LibraryRow = memo(function LibraryRow({
 }) {
   const also = useMemo(() => alsoVisible(skill, list), [skill, list]);
   const shared = useMemo(() => sharedFolders(skill, list), [skill, list]);
-  const folders = [...new Set(shared.values())];
+  const folders = useMemo(() => sharedLinks(skill, list), [skill, list]);
   const revision = skill.resolvedRevision?.slice(0, 7);
   return (
     <div className="ext-row ext-row--pick ext-row--library" role="listitem">
@@ -746,17 +784,16 @@ const LibraryRow = memo(function LibraryRow({
         aria-label={`Harnesses for ${skill.name}`}
       >
         {EXTENSION_PROVIDERS.map((provider) => {
-          const exposure = list.exposures.find(
-            (entry) =>
-              entry.name === skill.name && entry.target.provider === provider,
-          );
+          const exposure = ownLinks(skill, list, provider)[0];
+          const others = exposure
+            ? readersOf(exposure, list).filter((entry) => entry !== provider)
+            : [];
           const native = list.targets.some(
             (target) =>
               target.target.provider === provider &&
               target.compatibility === "Native",
           );
-          const through =
-            exposure && !exposure.shared ? undefined : shared.get(provider);
+          const through = exposure ? undefined : shared.get(provider);
           return (
             <button
               key={provider}
@@ -771,7 +808,7 @@ const LibraryRow = memo(function LibraryRow({
                   : !native
                     ? `${providerLabel(provider)} has no skills folder Lazoo can use`
                     : exposure
-                      ? `${exposure.mode === "link" ? "Linked" : "Copied"} into ${providerLabel(provider)}`
+                      ? `${exposure.mode === "link" ? "Linked" : "Copied"} into ${providerLabel(provider)}${others.length ? `. ${listWords(others.map(providerLabel))} ${others.length === 1 ? "reads" : "read"} this folder too` : ""}`
                       : `Not in ${providerLabel(provider)}`
               }
               disabled={blocked || (!native && !through)}
@@ -846,7 +883,7 @@ const ComputerRow = memo(function ComputerRow({
   const [open, setOpen] = useState(false);
   const placesId = useId();
   const note = skill.held
-    ? WHY_NOT[skill.origin]
+    ? (skill.origin === "personal" && skill.reason) || WHY_NOT[skill.origin]
     : skill.copies.length > 1
       ? `${skill.copies.length} ${skill.differ ? "copies that differ" : "separate copies"}`
       : null;
@@ -1180,7 +1217,7 @@ function UnshareDialog({
   target: { skill: LibrarySkill; shared: SharedFolder } | null;
   blocked: boolean;
   onClose: () => void;
-  onConfirm: (skill: LibrarySkill, provider: string) => void;
+  onConfirm: (skill: LibrarySkill, link: SkillExposure) => void;
 }) {
   return (
     <Dialog
@@ -1201,8 +1238,7 @@ function UnshareDialog({
             variant="danger"
             disabled={blocked}
             onClick={() =>
-              target &&
-              onConfirm(target.skill, target.shared.exposure.target.provider)
+              target && onConfirm(target.skill, target.shared.exposure)
             }
           >
             Remove from shared folder
