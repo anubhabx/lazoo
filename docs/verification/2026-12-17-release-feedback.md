@@ -57,8 +57,10 @@ finding outside the diff and one nitpick. Each was checked against the code as i
   `modifiedAt` has milliseconds; a slow optional query cannot cost a `provider.describe` answer;
   `--keep` twice for one skill is refused; `build-installer.ps1 -Verify` restores the remembered
   folder on every path.
-- Fixed in the desktop (`d724393`): 35 findings across Add account, the account list, the model and
-  effort pickers, the launcher, the employee editor, Skills, the folder field and the browser mock.
+- Fixed in the desktop (`d724393`): 34 findings, two of them only partly (below), across Add
+  account, the account list, the model and effort pickers, the launcher, the employee editor,
+  Skills, the folder field and the browser mock; plus the desktop's half of `seen` and of the
+  millisecond timestamps.
 - Partly: the test dialog lists a pinned account's models, but does not apply that account's own
   model restrictions to the list. A changed form gets a new request identity, and the revision
   check then decides; there is no separate reconcile step.
