@@ -126,6 +126,29 @@ fn employee_creation_is_atomic_idempotent_and_case_insensitively_unique() {
 }
 
 #[test]
+fn an_empty_model_clears_it_and_an_omitted_one_keeps_it() {
+    let temporary = tempdir().unwrap();
+    let store = Store::open_path(temporary.path().join("lazoo.db")).unwrap();
+    let mut created = creation("create", "Rhea");
+    created.model = Some("gpt-6".to_owned());
+    created.reasoning_effort = Some("high".to_owned());
+    let employee = store.create_employee(&created).unwrap().employee;
+
+    let kept = store
+        .update_employee(&update_role("role", employee.id, 1, Some("lead")))
+        .unwrap()
+        .employee;
+    assert_eq!(kept.model.as_deref(), Some("gpt-6"));
+
+    let mut clear = update_role("clear", employee.id, 2, None);
+    clear.model = Some(String::new());
+    clear.reasoning_effort = Some(String::new());
+    let cleared = store.update_employee(&clear).unwrap().employee;
+    assert_eq!((cleared.model, cleared.reasoning_effort), (None, None));
+    assert_eq!(cleared.role, "lead");
+}
+
+#[test]
 fn employee_and_roster_survive_store_reopen() {
     let temporary = tempdir().unwrap();
     let database = temporary.path().join("lazoo.db");

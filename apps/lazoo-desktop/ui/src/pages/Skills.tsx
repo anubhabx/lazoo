@@ -1,6 +1,16 @@
-import { Ellipsis } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { ChevronRight, Ellipsis } from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
+import { FolderField } from "../components/FolderField";
 import {
   Badge,
   Button,
@@ -17,25 +27,32 @@ import {
 import { asFailure } from "../lib/bridge";
 import { useAppState, useBridge } from "../lib/context";
 import {
+  ADOPT_BATCH,
   EXTENSION_PROVIDERS,
   ErrorLine,
   cleanPath,
   displayPath,
+  groupComputerSkills,
   homePath,
   isExpired,
   isStale,
+  matchesFilter,
+  newestCopy,
   parentPath,
+  pathKey,
   pendingPaths,
   sameTarget,
   useExtensionIntent,
   useExtensionSync,
+  type ComputerSkill,
 } from "../lib/extensions";
 import type {
   ExposureMode,
   LibrarySkill,
   RpcFailure,
+  SkillAdoptItem,
+  SkillExposure,
   SkillInfo,
-  SkillInventoryEntry,
   SkillListResult,
   SkillMutationResult,
   SkillOutcome,
@@ -105,6 +122,17 @@ const OUTCOME_SUMMARY: Record<string, string> = {
   "skill.remove": "Removed from the library.",
 };
 
+/** Why a skill on this computer cannot be moved into the library. */
+const WHY_NOT: Record<string, string> = {
+  harness: "Built in",
+  synced: "Synced from your account",
+  collection: "Inside a linked repository",
+  personal: "Cannot be moved",
+};
+
+const STALE_MESSAGE =
+  "Skills changed since this page loaded. The list is current again; try once more.";
+
 /** `owner/repo` for GitHub-shaped sources, the path or URL otherwise. */
 export function sourceLabel(source: SkillSource): string {
   const text = source.source.trim();
@@ -127,16 +155,110 @@ function modeFor(name: string, list: SkillListResult): ExposureMode {
   return list.exposures.find((entry) => entry.name === name)?.mode ?? "link";
 }
 
+/** "Codex, Copilot and Antigravity". */
+function listWords(items: string[]): string {
+  return items.length > 1
+    ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
+    : (items[0] ?? "");
+}
+
+function plural(count: number, one: string): string {
+  return `${count} ${count === 1 ? one : `${one}s`}`;
+}
+
+interface SharedFolder {
+  /** Where the link sits, such as `~/.agents/skills`. */
+  folder: string;
+  /** Every harness that reads that folder. */
+  providers: string[];
+  exposure: SkillExposure;
+}
+
+/** Every harness that reads the folder a link sits in. */
+function readersOf(exposure: SkillExposure, list: SkillListResult): string[] {
+  const readers = new Set([exposure.target.provider]);
+  for (const entry of list.inventory)
+    if (pathKey(entry.path) === pathKey(exposure.path))
+      readers.add(entry.provider);
+  return EXTENSION_PROVIDERS.filter((provider) => readers.has(provider));
+}
+
+/** The links a harness's switch controls: its own folder's, never one other harnesses share. */
+function ownLinks(
+  skill: LibrarySkill,
+  list: SkillListResult,
+  provider: string,
+): SkillExposure[] {
+  const own = new Set(
+    list.targets
+      .filter((target) => target.target.provider === provider)
+      .map((target) => pathKey(target.exposureDirectory ?? "")),
+  );
+  return list.exposures.filter(
+    (entry) =>
+      entry.name === skill.name &&
+      entry.target.provider === provider &&
+      (!entry.shared || own.has(pathKey(parentPath(entry.path)))),
+  );
+}
+
+function sharedFolderOf(
+  exposure: SkillExposure,
+  list: SkillListResult,
+): SharedFolder {
+  return {
+    folder: homePath(parentPath(exposure.path)).replaceAll("\\", "/"),
+    providers: readersOf(exposure, list),
+    exposure,
+  };
+}
+
+/** The links in folders no single harness owns, such as `~/.agents/skills`; one per folder. */
+function sharedLinks(
+  skill: LibrarySkill,
+  list: SkillListResult,
+): SharedFolder[] {
+  return list.exposures
+    .filter(
+      (entry) =>
+        entry.name === skill.name &&
+        entry.shared &&
+        !ownLinks(skill, list, entry.target.provider).includes(entry),
+    )
+    .map((exposure) => sharedFolderOf(exposure, list));
+}
+
+/**
+ * The shared folder each harness reaches a library skill through, if it does.
+ * This is who can see the skill, so a harness's own link counts too: Claude's
+ * link in `~/.claude/skills` is how OpenCode sees the skill, though only
+ * Claude's switch controls it.
+ */
+function sharedFolders(
+  skill: LibrarySkill,
+  list: SkillListResult,
+): Map<string, SharedFolder> {
+  const found = new Map<string, SharedFolder>();
+  for (const exposure of list.exposures) {
+    if (exposure.name !== skill.name || !exposure.shared) continue;
+    const shared = sharedFolderOf(exposure, list);
+    for (const provider of shared.providers)
+      if (!found.has(provider)) found.set(provider, shared);
+  }
+  return found;
+}
+
 /** Harnesses that reach a managed skill through a shared folder, not through Lazoo. */
 export function alsoVisible(
   skill: LibrarySkill,
   list: SkillListResult,
 ): string | null {
-  const exposed = new Set(
-    list.exposures
+  const exposed = new Set([
+    ...list.exposures
       .filter((entry) => entry.name === skill.name)
       .map((entry) => entry.target.provider),
-  );
+    ...sharedFolders(skill, list).keys(),
+  ]);
   const found = new Map<string, string | null>();
   for (const entry of list.inventory) {
     if (!entry.managed || entry.name !== skill.name) continue;
@@ -160,6 +282,20 @@ export function alsoVisible(
       `${providerLabel(provider)}${path ? ` through ${path}` : ""}`,
   );
   return `Also visible to ${parts.join(", ")}`;
+}
+
+/** "159 skills. 6 have separate copies, 4 of those differ." */
+function countLine(rows: ComputerSkill[]): string {
+  const many = rows.filter((row) => row.copies.length > 1);
+  const differ = many.filter((row) => row.differ).length;
+  let line = `${plural(rows.length, "skill")}.`;
+  if (many.length) {
+    line += ` ${many.length} ${many.length === 1 ? "has" : "have"} separate copies`;
+    if (differ)
+      line += `, ${differ} of those ${differ === 1 ? "differs" : "differ"}`;
+    line += ".";
+  }
+  return line;
 }
 
 function OutcomeNote({ outcome }: { outcome: SkillOutcome }) {
@@ -189,6 +325,17 @@ function OutcomeNote({ outcome }: { outcome: SkillOutcome }) {
   );
 }
 
+function withMember(
+  current: ReadonlySet<string>,
+  value: string,
+  on: boolean,
+): ReadonlySet<string> {
+  const next = new Set(current);
+  if (on) next.add(value);
+  else next.delete(value);
+  return next;
+}
+
 export function SkillsPage() {
   const bridge = useBridge();
   const { extensionBusy } = useAppState();
@@ -198,15 +345,20 @@ export function SkillsPage() {
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<RpcFailure | null>(null);
   const [outcome, setOutcome] = useState<SkillOutcome | null>(null);
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [prefill, setPrefill] = useState<string | null>(null);
   const [updating, setUpdating] = useState<LibrarySkill | null>(null);
   const [removing, setRemoving] = useState<LibrarySkill | null>(null);
+  const [unsharing, setUnsharing] = useState<{
+    skill: LibrarySkill;
+    shared: SharedFolder;
+  } | null>(null);
+  const [adopting, setAdopting] = useState<ComputerSkill[] | null>(null);
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [libPicked, setLibPicked] = useState<ReadonlySet<string>>(new Set());
 
-  useExtensionIntent("add-skills", () => {
-    setPrefill(null);
-    setAdding(true);
-  });
+  useExtensionIntent("add-skills", () => setAdding(true));
 
   const paused = Boolean(list?.pending) && !extensionBusy;
   const blocked = extensionBusy || working || Boolean(list?.pending);
@@ -221,54 +373,149 @@ export function SkillsPage() {
     setOutcome(null);
     if (isStale(error)) {
       read.reload();
-      setNotice({
-        code: error.code,
-        message:
-          "Skills changed since this page loaded. The list is current again; try once more.",
-      });
+      setNotice({ code: error.code, message: STALE_MESSAGE });
     } else {
       setNotice(error);
     }
   }
 
-  async function toggle(skill: LibrarySkill, provider: string, on: boolean) {
+  async function change(method: string, params: Record<string, unknown>) {
     if (!list) return;
     setWorking(true);
-    const base = { name: skill.name, expectedRevision: list.revision };
+    setBulkNote(null);
     const result = await attempt(() =>
-      on
-        ? bridge.call<SkillMutationResult>("skill.expose", {
-            ...base,
-            providers: [provider],
-            mode: modeFor(skill.name, list),
-          })
-        : bridge.call<SkillMutationResult>("skill.unexpose", {
-            ...base,
-            providers: [provider],
-          }),
+      bridge.call<SkillMutationResult>(method, {
+        ...params,
+        expectedRevision: list.revision,
+      }),
     );
     setWorking(false);
     if (result.ok) onApplied(result.value.outcome);
     else onFailure(result.error);
   }
 
-  const managedPaths = useMemo(
-    () =>
-      new Set(
-        (list?.inventory ?? [])
-          .filter((entry) => entry.managed)
-          .map((entry) => entry.canonicalPath),
-      ),
+  /** Removes exactly the links named, never everything a harness has under that name. */
+  const unlink = (skill: LibrarySkill, links: SkillExposure[]) =>
+    change("skill.unexpose", {
+      name: skill.name,
+      paths: links.map((entry) => entry.path),
+    });
+
+  async function toggle(skill: LibrarySkill, provider: string, on: boolean) {
+    if (!list) return;
+    if (!on) return unlink(skill, ownLinks(skill, list, provider));
+    return change("skill.expose", {
+      name: skill.name,
+      providers: [provider],
+      mode: modeFor(skill.name, list),
+    });
+  }
+
+  /** Turn one harness on for several skills, one call each, stopping at the first failure. */
+  async function showIn(skills: LibrarySkill[], provider: string) {
+    if (!list) return;
+    const todo = skills.filter(
+      (skill) =>
+        !list.exposures.some(
+          (entry) =>
+            entry.name === skill.name && entry.target.provider === provider,
+        ) && !sharedFolders(skill, list).has(provider),
+    );
+    const label = providerLabel(provider);
+    setWorking(true);
+    setBulkNote(null);
+    let revision = list.revision;
+    let done = 0;
+    let last: SkillOutcome | null = null;
+    let failure: RpcFailure | null = null;
+    for (const skill of todo) {
+      const result = await attempt(() =>
+        bridge.call<SkillMutationResult>("skill.expose", {
+          name: skill.name,
+          providers: [provider],
+          mode: modeFor(skill.name, list),
+          expectedRevision: revision,
+        }),
+      );
+      if (!result.ok) {
+        failure = result.error;
+        break;
+      }
+      revision = result.value.revision;
+      last = result.value.outcome;
+      if (last.status !== "applied") break;
+      done += 1;
+    }
+    setWorking(false);
+    if (failure) {
+      onFailure(failure);
+      // A stale failure already re-reads; any other one leaves earlier calls unread.
+      if (done && !isStale(failure)) read.reload();
+    } else if (last) onApplied(last);
+    else read.reload();
+    setBulkNote(
+      !todo.length
+        ? `Those skills are already in ${label}.`
+        : done === todo.length
+          ? `Showed ${plural(done, "skill")} in ${label}.`
+          : `Showed ${done} of ${todo.length} in ${label} before it stopped.`,
+    );
+    if (done === todo.length) setLibPicked(new Set());
+  }
+
+  const computer = useMemo(
+    () => groupComputerSkills(list?.inventory ?? []),
     [list],
   );
-  const unmanaged = useMemo(() => {
-    const groups = new Map<string, SkillInventoryEntry[]>();
-    for (const entry of list?.inventory ?? []) {
-      if (entry.managed || managedPaths.has(entry.canonicalPath)) continue;
-      groups.set(entry.name, [...(groups.get(entry.name) ?? []), entry]);
-    }
-    return [...groups].sort(([a], [b]) => a.localeCompare(b));
-  }, [list, managedPaths]);
+  const shown = useMemo(
+    () => computer.filter((row) => matchesFilter(row, query)),
+    [computer, query],
+  );
+  const fixed = useMemo(() => shown.filter((row) => row.held), [shown]);
+  const listed = useMemo(() => shown.filter((row) => !row.held), [shown]);
+  const movable = useMemo(
+    () => listed.filter((row) => row.adoptable),
+    [listed],
+  );
+  const chosen = computer.filter(
+    (row) => row.adoptable && picked.has(row.name),
+  );
+  const library = useMemo(
+    () => (list?.library ?? []).filter((skill) => matchesFilter(skill, query)),
+    [list, query],
+  );
+  const libChosen = library.filter((skill) => libPicked.has(skill.name));
+  const nativeProviders = EXTENSION_PROVIDERS.filter((provider) =>
+    list?.targets.some(
+      (target) =>
+        target.target.provider === provider &&
+        target.compatibility === "Native",
+    ),
+  );
+  const allPicked = library.length > 0 && libChosen.length === library.length;
+
+  // Rows are memoised: a tick in the filter box must not re-render 160 of them.
+  const pick = useCallback(
+    (name: string, on: boolean) =>
+      setPicked((current) => withMember(current, name, on)),
+    [],
+  );
+  const pickLibrary = useCallback(
+    (name: string, on: boolean) =>
+      setLibPicked((current) => withMember(current, name, on)),
+    [],
+  );
+  const unshare = useCallback(
+    (skill: LibrarySkill, shared: SharedFolder) =>
+      setUnsharing({ skill, shared }),
+    [],
+  );
+  const toggleRef = useLatest(toggle);
+  const onToggle = useCallback(
+    (skill: LibrarySkill, provider: string, on: boolean) =>
+      void toggleRef.current(skill, provider, on),
+    [toggleRef],
+  );
 
   return (
     <Page>
@@ -301,23 +548,89 @@ export function SkillsPage() {
         </p>
       ) : null}
       <ErrorLine error={notice} />
+      {bulkNote ? (
+        <p className="meta" role="status">
+          {bulkNote}
+        </p>
+      ) : null}
       {outcome ? <OutcomeNote outcome={outcome} /> : null}
 
-      <Section label="Library" title="Library">
+      {(list?.library.length ?? 0) + computer.length >= 8 || query !== "" ? (
+        <input
+          type="search"
+          className="input ext-filter"
+          aria-label="Filter skills"
+          placeholder="Filter by name or description"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      ) : null}
+
+      <Section
+        label="Library"
+        title="Library"
+        actions={
+          (list?.library.length ?? 0) > 1 ? (
+            <div className="ext-bulk">
+              {libChosen.length ? (
+                <div role="group" aria-label="Show selected skills in">
+                  <span className="meta">Show {libChosen.length} in</span>
+                  {nativeProviders.map((provider) => (
+                    <button
+                      key={provider}
+                      type="button"
+                      className="harness-toggle"
+                      aria-label={`Show selected in ${providerLabel(provider)}`}
+                      disabled={blocked}
+                      onClick={() => void showIn(libChosen, provider)}
+                    >
+                      <span
+                        className="harness-toggle__swatch"
+                        style={{ background: `var(--lz-provider-${provider})` }}
+                        aria-hidden="true"
+                      />
+                      {SHORT_LABEL[provider]}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <Button
+                variant="ghost"
+                onClick={() =>
+                  setLibPicked(
+                    allPicked
+                      ? new Set()
+                      : new Set(library.map((skill) => skill.name)),
+                  )
+                }
+              >
+                {allPicked ? "Select none" : "Select all"}
+              </Button>
+            </div>
+          ) : null
+        }
+      >
         {list?.library.length ? (
-          <div className="ext-list" role="list" aria-label="Library skills">
-            {list.library.map((skill) => (
-              <LibraryRow
-                key={skill.name}
-                skill={skill}
-                list={list}
-                blocked={blocked}
-                onToggle={(provider, on) => void toggle(skill, provider, on)}
-                onUpdate={() => setUpdating(skill)}
-                onRemove={() => setRemoving(skill)}
-              />
-            ))}
-          </div>
+          library.length ? (
+            <div className="ext-list" role="list" aria-label="Library skills">
+              {library.map((skill) => (
+                <LibraryRow
+                  key={skill.name}
+                  skill={skill}
+                  list={list}
+                  blocked={blocked}
+                  checked={libPicked.has(skill.name)}
+                  onPick={pickLibrary}
+                  onToggle={onToggle}
+                  onUpdate={setUpdating}
+                  onRemove={setRemoving}
+                  onUnshare={unshare}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="meta">No library skills match.</p>
+          )
         ) : list ? (
           <Empty
             compact
@@ -339,34 +652,64 @@ export function SkillsPage() {
         ))}
       </Section>
 
-      {unmanaged.length ? (
+      {computer.length ? (
         <Section
           label="On this computer"
           title="On this computer"
           description="Skills the harnesses already see that Lazoo does not manage."
+          actions={
+            movable.length || chosen.length ? (
+              <Button
+                variant="primary"
+                disabled={blocked}
+                onClick={() => setAdopting(chosen.length ? chosen : movable)}
+              >
+                {chosen.length
+                  ? `Bring ${chosen.length} into library`
+                  : query.trim()
+                    ? `Bring ${movable.length} shown into library`
+                    : "Bring all into library"}
+              </Button>
+            ) : null
+          }
         >
-          <div className="ext-list" role="list" aria-label="Unmanaged skills">
-            {unmanaged.map(([name, entries]) => (
-              <UnmanagedRow
-                key={name}
-                name={name}
-                entries={entries}
-                onAdd={() => {
-                  setPrefill(cleanPath(entries[0]!.canonicalPath));
-                  setAdding(true);
-                }}
-              />
-            ))}
-          </div>
+          <p className="meta" role="status">
+            {countLine(shown)}
+          </p>
+          {listed.length ? (
+            <div
+              className="ext-list"
+              role="list"
+              aria-label="Skills on this computer"
+            >
+              {listed.map((row) => (
+                <ComputerRow
+                  key={row.name}
+                  skill={row}
+                  checked={picked.has(row.name)}
+                  onPick={pick}
+                />
+              ))}
+            </div>
+          ) : null}
+          {fixed.length ? <ManagedGroup rows={fixed} /> : null}
+          {!shown.length ? <p className="meta">No skills match.</p> : null}
         </Section>
       ) : null}
 
       <AddSkillsDialog
         open={adding}
         list={list}
-        prefill={prefill}
         blocked={blocked}
         onClose={() => setAdding(false)}
+        onReload={read.reload}
+      />
+      <AdoptDialog
+        skills={adopting}
+        list={list}
+        blocked={blocked}
+        onClose={() => setAdopting(null)}
+        onDone={() => setPicked(new Set())}
         onReload={read.reload}
       />
       <UpdateDialog
@@ -385,29 +728,61 @@ export function SkillsPage() {
         onApplied={onApplied}
         onFailure={onFailure}
       />
+      <UnshareDialog
+        target={unsharing}
+        blocked={blocked}
+        onClose={() => setUnsharing(null)}
+        onConfirm={(skill, link) => {
+          setUnsharing(null);
+          void unlink(skill, [link]);
+        }}
+      />
     </Page>
   );
 }
 
-function LibraryRow({
+/** A ref that always holds the latest value, so a stable callback can call it. */
+function useLatest<T>(value: T) {
+  const ref = useRef(value);
+  ref.current = value;
+  return ref;
+}
+
+const LibraryRow = memo(function LibraryRow({
   skill,
   list,
   blocked,
+  checked,
+  onPick,
   onToggle,
   onUpdate,
   onRemove,
+  onUnshare,
 }: {
   skill: LibrarySkill;
   list: SkillListResult;
   blocked: boolean;
-  onToggle: (provider: string, on: boolean) => void;
-  onUpdate: () => void;
-  onRemove: () => void;
+  checked: boolean;
+  onPick: (name: string, on: boolean) => void;
+  onToggle: (skill: LibrarySkill, provider: string, on: boolean) => void;
+  onUpdate: (skill: LibrarySkill) => void;
+  onRemove: (skill: LibrarySkill) => void;
+  onUnshare: (skill: LibrarySkill, shared: SharedFolder) => void;
 }) {
-  const also = alsoVisible(skill, list);
+  const also = useMemo(() => alsoVisible(skill, list), [skill, list]);
+  const shared = useMemo(() => sharedFolders(skill, list), [skill, list]);
+  const folders = useMemo(() => sharedLinks(skill, list), [skill, list]);
   const revision = skill.resolvedRevision?.slice(0, 7);
   return (
-    <div className="ext-row" role="listitem">
+    <div className="ext-row ext-row--pick ext-row--library" role="listitem">
+      <span className="ext-row__check">
+        <input
+          type="checkbox"
+          checked={checked}
+          aria-label={`Select ${skill.name}`}
+          onChange={(event) => onPick(skill.name, event.target.checked)}
+        />
+      </span>
       <div className="ext-row__main">
         <span className="ext-row__name mono" title={skill.name}>
           {skill.name}
@@ -429,31 +804,45 @@ function LibraryRow({
         aria-label={`Harnesses for ${skill.name}`}
       >
         {EXTENSION_PROVIDERS.map((provider) => {
-          const exposure = list.exposures.find(
-            (entry) =>
-              entry.name === skill.name && entry.target.provider === provider,
-          );
+          const exposure = ownLinks(skill, list, provider)[0];
+          const others = exposure
+            ? readersOf(exposure, list).filter((entry) => entry !== provider)
+            : [];
           const native = list.targets.some(
             (target) =>
               target.target.provider === provider &&
               target.compatibility === "Native",
           );
+          const through = exposure ? undefined : shared.get(provider);
+          // A link another harness's switch controls has no menu entry.
+          const owner =
+            through &&
+            ownLinks(skill, list, through.exposure.target.provider).includes(
+              through.exposure,
+            )
+              ? through.exposure.target.provider
+              : null;
           return (
             <button
               key={provider}
               type="button"
               className="harness-toggle"
-              aria-pressed={Boolean(exposure)}
+              aria-pressed={Boolean(exposure || through)}
+              aria-disabled={through ? true : undefined}
               aria-label={`${providerLabel(provider)} for ${skill.name}`}
               title={
-                !native
-                  ? `${providerLabel(provider)} has no skills folder Lazoo can use`
-                  : exposure
-                    ? `${exposure.mode === "link" ? "Linked" : "Copied"} into ${providerLabel(provider)}`
-                    : `Not in ${providerLabel(provider)}`
+                through
+                  ? `Linked through ${through.folder}, which ${listWords(through.providers.map(providerLabel))} all read. ${owner ? `Turn ${providerLabel(owner)} off` : "Use the row menu"} to remove it from all of them.`
+                  : !native
+                    ? `${providerLabel(provider)} has no skills folder Lazoo can use`
+                    : exposure
+                      ? `${exposure.mode === "link" ? "Linked" : "Copied"} into ${providerLabel(provider)}${others.length ? `. ${listWords(others.map(providerLabel))} ${others.length === 1 ? "reads" : "read"} this folder too` : ""}`
+                      : `Not in ${providerLabel(provider)}`
               }
-              disabled={blocked || !native}
-              onClick={() => onToggle(provider, !exposure)}
+              disabled={blocked || (!native && !through)}
+              onClick={() =>
+                through ? undefined : onToggle(skill, provider, !exposure)
+              }
             >
               <span
                 className="harness-toggle__swatch"
@@ -461,8 +850,8 @@ function LibraryRow({
                 aria-hidden="true"
               />
               {SHORT_LABEL[provider]}
-              {exposure ? (
-                <span className="harness-toggle__mode">{exposure.mode}</span>
+              {exposure?.mode === "copy" ? (
+                <span className="harness-toggle__mode">copy</span>
               ) : null}
             </button>
           );
@@ -472,11 +861,27 @@ function LibraryRow({
         <Menu
           label={`More for ${skill.name}`}
           items={[
-            { label: "Update", onSelect: onUpdate, disabled: blocked },
+            ...(skill.adopted
+              ? []
+              : [
+                  {
+                    label: "Update",
+                    onSelect: () => onUpdate(skill),
+                    disabled: blocked,
+                  },
+                ]),
+            ...folders.map((entry) => ({
+              label:
+                folders.length > 1
+                  ? `Remove from ${entry.folder}`
+                  : "Remove from shared folder",
+              onSelect: () => onUnshare(skill, entry),
+              disabled: blocked,
+            })),
             {
               label: "Remove",
               danger: true,
-              onSelect: onRemove,
+              onSelect: () => onRemove(skill),
               disabled: blocked,
             },
           ]}
@@ -492,66 +897,420 @@ function LibraryRow({
       ))}
     </div>
   );
-}
+});
 
-function UnmanagedRow({
-  name,
-  entries,
-  onAdd,
+const ComputerRow = memo(function ComputerRow({
+  skill,
+  checked,
+  onPick,
 }: {
-  name: string;
-  entries: SkillInventoryEntry[];
-  onAdd: () => void;
+  skill: ComputerSkill;
+  checked: boolean;
+  onPick?: (name: string, on: boolean) => void;
 }) {
-  const places = useMemo(() => {
-    const byPath = new Map<string, SkillInventoryEntry[]>();
-    for (const entry of entries)
-      byPath.set(entry.path, [...(byPath.get(entry.path) ?? []), entry]);
-    return [...byPath.values()];
-  }, [entries]);
+  const [open, setOpen] = useState(false);
+  const placesId = useId();
+  const note = skill.held
+    ? (skill.origin === "personal" && skill.reason) || WHY_NOT[skill.origin]
+    : skill.copies.length > 1
+      ? `${skill.copies.length} ${skill.differ ? "copies that differ" : "separate copies"}`
+      : null;
   return (
-    <div className="ext-row ext-row--plain" role="listitem">
+    <div className="ext-row ext-row--pick" role="listitem">
+      <span className="ext-row__check">
+        {skill.adoptable && onPick ? (
+          <input
+            type="checkbox"
+            checked={checked}
+            aria-label={`Select ${skill.name}`}
+            onChange={(event) => onPick(skill.name, event.target.checked)}
+          />
+        ) : null}
+      </span>
       <div className="ext-row__main">
-        <span className="ext-row__name mono" title={name}>
-          {name}
+        <span className="ext-row__name mono" title={skill.name}>
+          {skill.name}
         </span>
-        <span className="ext-row__desc">{entries[0]!.description}</span>
+        <span className="ext-row__desc">{skill.description}</span>
+        {note ? (
+          <span>
+            <Badge tone={skill.differ ? "warning" : "neutral"}>{note}</Badge>
+          </span>
+        ) : null}
       </div>
+      <span className="ext-row__seen meta">
+        {skill.providers
+          .map((provider) => SHORT_LABEL[provider] ?? providerLabel(provider))
+          .join(", ")}
+      </span>
       <span className="ext-row__menu">
         <Button
           variant="ghost"
-          aria-label={`Add ${name} to library`}
-          onClick={onAdd}
+          size="sm"
+          icon
+          aria-label={`Where ${skill.name} is`}
+          aria-expanded={open}
+          aria-controls={placesId}
+          onClick={() => setOpen((value) => !value)}
         >
-          Add to library
+          <ChevronRight className="ext-chevron" size={14} aria-hidden="true" />
         </Button>
       </span>
-      <ul className="ext-places">
-        {places.map((group) => {
-          const first = group[0]!;
-          const harnesses = [
-            ...new Set(group.map((entry) => providerLabel(entry.provider))),
-          ].join(", ");
-          return (
-            <li key={first.path}>
-              <span>{harnesses}</span>
-              <span className="meta">{first.kind}</span>
-              <span className="mono ext-path" title={cleanPath(first.path)}>
-                {displayPath(first.path, 52)}
-              </span>
-              {group.some((entry) => entry.duplicate) ? (
-                <Badge
-                  tone="warning"
-                  title="This harness sees the same skill name twice"
-                >
-                  duplicate
-                </Badge>
-              ) : null}
+      {open ? (
+        <ul className="ext-places" id={placesId}>
+          {skill.places.map((place) => (
+            <li key={place.path}>
+              <span>{place.providers.map(providerLabel).join(", ")}</span>
+              <span className="meta">{place.kind}</span>
+              <span className="mono ext-path">{homePath(place.path)}</span>
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+      ) : null}
     </div>
+  );
+});
+
+/** Skills that belong to the harness itself; Lazoo leaves them where they are. */
+function ManagedGroup({ rows }: { rows: ComputerSkill[] }) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  return (
+    <div className="ext-group">
+      <Button
+        variant="ghost"
+        aria-expanded={open}
+        aria-controls={listId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <ChevronRight className="ext-chevron" size={14} aria-hidden="true" />
+        Managed by the harness ({rows.length})
+      </Button>
+      <div id={listId}>
+        {open ? (
+          <>
+            <p className="meta">
+              Built-in skills, skills synced from your account and skills inside
+              a linked repository belong to where they come from, so they stay
+              where they are.
+            </p>
+            <div
+              className="ext-list"
+              role="list"
+              aria-label="Skills managed by the harness"
+            >
+              {rows.map((row) => (
+                <ComputerRow key={row.name} skill={row} checked={false} />
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+// ---- bring into the library ----------------------------------------------------
+
+function dateLabel(iso: string | null): string {
+  const time = Date.parse(iso ?? "");
+  return time
+    ? new Date(time).toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      })
+    : "unknown date";
+}
+
+function AdoptDialog({
+  skills,
+  list,
+  blocked,
+  onClose,
+  onDone,
+  onReload,
+}: {
+  skills: ComputerSkill[] | null;
+  list: SkillListResult | null;
+  blocked: boolean;
+  onClose: () => void;
+  onDone: () => void;
+  onReload: () => void;
+}) {
+  const bridge = useBridge();
+  const [keep, setKeep] = useState<Record<string, string>>({});
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [result, setResult] = useState<{
+    done: number;
+    outcome: SkillOutcome | null;
+    error: RpcFailure | null;
+    /** Where the daemon set aside earlier versions, over every batch that went in. */
+    kept: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    setKeep({});
+    setRunning(false);
+    setProgress(0);
+    setResult(null);
+  }, [skills]);
+
+  const rows = skills ?? [];
+  const folders = rows.reduce((sum, row) => sum + row.folders, 0);
+  const differing = rows.filter((row) => row.differ);
+  const items: SkillAdoptItem[] = rows.map((row) => {
+    const copy =
+      row.copies.find((entry) => entry.canonicalPath === keep[row.name]) ??
+      newestCopy(row.copies);
+    return {
+      name: row.name,
+      path: copy.canonicalPath,
+      checksum: copy.checksum,
+      seen: row.seen,
+    };
+  });
+
+  async function run() {
+    if (!list) return;
+    setRunning(true);
+    setResult(null);
+    let revision = list.revision;
+    let done = 0;
+    let last: SkillOutcome | null = null;
+    let error: RpcFailure | null = null;
+    const kept = new Set<string>();
+    for (let start = 0; start < items.length; start += ADOPT_BATCH) {
+      const batch = items.slice(start, start + ADOPT_BATCH);
+      const call = await attempt(() =>
+        bridge.call<SkillMutationResult>("skill.adopt", {
+          items: batch,
+          expectedRevision: revision,
+        }),
+      );
+      if (!call.ok) {
+        error = isStale(call.error)
+          ? { code: call.error.code, message: STALE_MESSAGE }
+          : call.error;
+        break;
+      }
+      last = call.value.outcome;
+      for (const path of last.keptBackups ?? []) kept.add(path);
+      if (last.status !== "applied") break;
+      done += batch.length;
+      revision = call.value.revision;
+      setProgress(done);
+    }
+    setRunning(false);
+    setResult({ done, outcome: last, error, kept: [...kept] });
+    if (done === items.length) onDone();
+    onReload();
+  }
+
+  const failed =
+    result && (result.error || result.outcome?.status !== "applied");
+  return (
+    <Dialog
+      open={Boolean(skills)}
+      // Escape and the backdrop must not close it while a batch is in flight.
+      onClose={() => {
+        if (!running) onClose();
+      }}
+      title="Bring skills into the library"
+      description="Lazoo keeps one copy of each skill in its library. Every folder that has the skill now becomes a link to that copy, so every harness keeps seeing it."
+      width={620}
+      footer={
+        <>
+          <span className="spacer" />
+          {result ? (
+            <Button variant="primary" onClick={onClose}>
+              Close
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={onClose} disabled={running}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                loading={running}
+                disabled={blocked || !items.length}
+                onClick={() => void run()}
+              >
+                {`Bring ${items.length} into library`}
+              </Button>
+            </>
+          )}
+        </>
+      }
+    >
+      <div className="stack">
+        {result ? null : (
+          <p className="meta">
+            {plural(rows.length, "skill")}.{" "}
+            {folders === 1
+              ? "1 folder becomes a link"
+              : `${folders} folders become links`}
+            .
+          </p>
+        )}
+        {differing.length && !result ? (
+          <>
+            <p>
+              {differing.length === 1
+                ? "This skill has copies that differ."
+                : `${differing.length} skills have copies that differ.`}{" "}
+              Choose the copy to keep. The others are moved to a backup folder,
+              not deleted.
+            </p>
+            {differing.map((row) => {
+              const kept = items.find((item) => item.name === row.name)!.path;
+              return (
+                <fieldset
+                  className="ext-fieldset"
+                  role="radiogroup"
+                  key={row.name}
+                >
+                  <legend>
+                    Which copy of <span className="mono">{row.name}</span> to
+                    keep
+                  </legend>
+                  {row.copies.map((copy) => (
+                    <label className="check-row" key={copy.canonicalPath}>
+                      <input
+                        type="radio"
+                        name={`keep-${row.name}`}
+                        checked={copy.canonicalPath === kept}
+                        onChange={() =>
+                          setKeep((current) => ({
+                            ...current,
+                            [row.name]: copy.canonicalPath,
+                          }))
+                        }
+                      />
+                      <span>
+                        <strong className="mono">
+                          {homePath(copy.canonicalPath)}
+                        </strong>
+                        <span className="meta">
+                          Changed {dateLabel(copy.modifiedAt)} ·{" "}
+                          {copy.fileCount === null
+                            ? "unknown files"
+                            : plural(copy.fileCount, "file")}{" "}
+                          ·{" "}
+                          {copy.bytes === null
+                            ? "unknown size"
+                            : formatBytes(copy.bytes)}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+              );
+            })}
+          </>
+        ) : null}
+        {running ? (
+          <p className="meta" role="status">
+            Bringing in {progress} of {items.length}. This can take a minute.
+          </p>
+        ) : null}
+        {result ? (
+          <>
+            {!failed ? (
+              <>
+                <p role="status">
+                  Brought {plural(result.done, "skill")} into the library.
+                </p>
+                <p className="meta">
+                  Running sessions pick this up after they restart.
+                </p>
+              </>
+            ) : result.done ? (
+              <p role="status">
+                {result.done} of {items.length} were brought in before it
+                stopped.
+              </p>
+            ) : null}
+            {failed && result.outcome ? (
+              <OutcomeNote outcome={result.outcome} />
+            ) : null}
+            <ErrorLine error={result.error} />
+            {result.kept.length ? (
+              <>
+                <p>
+                  {result.kept.length === 1
+                    ? "An earlier version of a skill was set aside, not deleted. It is in:"
+                    : `${result.kept.length} earlier versions of skills were set aside, not deleted. They are in:`}
+                </p>
+                <ul className="ext-paths">
+                  {result.kept.map((path) => (
+                    <li key={path}>
+                      <code>{cleanPath(path)}</code>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
+function UnshareDialog({
+  target,
+  blocked,
+  onClose,
+  onConfirm,
+}: {
+  target: { skill: LibrarySkill; shared: SharedFolder } | null;
+  blocked: boolean;
+  onClose: () => void;
+  onConfirm: (skill: LibrarySkill, link: SkillExposure) => void;
+}) {
+  return (
+    <Dialog
+      open={Boolean(target)}
+      onClose={onClose}
+      title={
+        target ? `Remove ${target.skill.name} from the shared folder` : "Remove"
+      }
+      description="The skill stays in your library. It disappears from every harness that reads this folder."
+      width={520}
+      footer={
+        <>
+          <span className="spacer" />
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            disabled={blocked}
+            onClick={() =>
+              target && onConfirm(target.skill, target.shared.exposure)
+            }
+          >
+            Remove from shared folder
+          </Button>
+        </>
+      }
+    >
+      {target ? (
+        <div className="stack">
+          <p>
+            <code>{target.shared.folder}</code> is read by:
+          </p>
+          <ul className="ext-paths">
+            {target.shared.providers.map((provider) => (
+              <li key={provider}>{providerLabel(provider)}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </Dialog>
   );
 }
 
@@ -766,7 +1525,11 @@ function RemoveDialog({
       open={Boolean(skill)}
       onClose={onClose}
       title={skill ? `Remove ${skill.name}` : "Remove skill"}
-      description="Skills you added yourself outside Lazoo are not touched."
+      description={
+        skill?.adopted
+          ? "This skill came from this computer, and the library now holds its only copy."
+          : "Skills you added yourself outside Lazoo are not touched."
+      }
       width={520}
       footer={
         <>
@@ -814,14 +1577,12 @@ function RemoveDialog({
 function AddSkillsDialog({
   open,
   list,
-  prefill,
   blocked,
   onClose,
   onReload,
 }: {
   open: boolean;
   list: SkillListResult | null;
-  prefill: string | null;
   blocked: boolean;
   onClose: () => void;
   onReload: () => void;
@@ -843,8 +1604,8 @@ function AddSkillsDialog({
 
   useEffect(() => {
     if (!open) return;
-    setKind(prefill ? "local" : "github");
-    setSource(prefill ?? "");
+    setKind("github");
+    setSource("");
     setGitRef("");
     setPreview(null);
     setSelected(new Set());
@@ -854,7 +1615,7 @@ function AddSkillsDialog({
     setError(null);
     setResult(null);
     setFetching(false);
-  }, [open, prefill]);
+  }, [open]);
 
   const kindInfo = SOURCE_KINDS.find((entry) => entry.value === kind)!;
   const refKind = kind === "github" || kind === "git";
@@ -1212,17 +1973,29 @@ function AddSkillsDialog({
               label,
             }))}
           />
-          <Field label="Source" htmlFor="skill-source">
-            <input
+          {kind === "local" ? (
+            <FolderField
               id="skill-source"
-              className="input mono-input"
-              data-autofocus
-              spellCheck={false}
+              label="Source"
+              title="Choose a skill folder"
               placeholder={kindInfo.placeholder}
               value={source}
-              onChange={(event) => setSource(event.target.value)}
+              onChange={setSource}
+              autoFocus
             />
-          </Field>
+          ) : (
+            <Field label="Source" htmlFor="skill-source">
+              <input
+                id="skill-source"
+                className="input mono-input"
+                data-autofocus
+                spellCheck={false}
+                placeholder={kindInfo.placeholder}
+                value={source}
+                onChange={(event) => setSource(event.target.value)}
+              />
+            </Field>
+          )}
           {refKind ? (
             <Field
               label="Branch, tag or commit"

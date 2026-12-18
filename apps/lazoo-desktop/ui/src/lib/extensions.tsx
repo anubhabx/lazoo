@@ -10,6 +10,7 @@ import type {
   ExtensionPending,
   ExtensionTarget,
   RpcFailure,
+  SkillInventoryEntry,
 } from "./protocol";
 import type { ExtensionIntent } from "./store";
 import { middleTruncate, providerLabel } from "./util";
@@ -141,4 +142,154 @@ export function commandLine(args: string[]): string {
   return args
     .map((arg) => (/[\s"]/.test(arg) ? JSON.stringify(arg) : arg))
     .join(" ");
+}
+
+// ---- skills on this computer ---------------------------------------------------
+
+/** `skill.adopt` takes at most this many items per call. */
+export const ADOPT_BATCH = 256;
+
+/** One real folder holding a skill, as `skill.adopt` can keep it. */
+export interface SkillCopy {
+  canonicalPath: string;
+  checksum: string;
+  modifiedAt: string | null;
+  fileCount: number | null;
+  bytes: number | null;
+}
+
+/** One name, however many harnesses and folders show it. */
+export interface ComputerSkill {
+  name: string;
+  description: string;
+  origin: NonNullable<SkillInventoryEntry["origin"]>;
+  /** Every harness that sees it, in the order the pages list them. */
+  providers: string[];
+  /** Each folder, once, with the harnesses that read it. */
+  places: {
+    path: string;
+    kind: SkillInventoryEntry["kind"];
+    providers: string[];
+  }[];
+  /** Distinct real folders; links to one folder are one copy. */
+  copies: SkillCopy[];
+  /** The checksum of every copy listed, whichever one is kept. */
+  seen: string[];
+  differ: boolean;
+  adoptable: boolean;
+  /** The daemon says it cannot be moved: it stays where it is. */
+  held: boolean;
+  /** Why, when the daemon gave a reason. */
+  reason: string | null;
+  /** Folders that become links when the skill is brought in. */
+  folders: number;
+}
+
+/** One folder, one key: harnesses report the same folder with either slash. */
+export const pathKey = (path: string) =>
+  cleanPath(path).replaceAll("/", "\\").toLowerCase();
+
+const byProvider = (a: string, b: string) => {
+  const rank = (value: string) => {
+    const index = EXTENSION_PROVIDERS.indexOf(value);
+    return index < 0 ? EXTENSION_PROVIDERS.length : index;
+  };
+  return rank(a) - rank(b) || a.localeCompare(b);
+};
+
+/** The unmanaged inventory as one row per skill name. */
+export function groupComputerSkills(
+  inventory: SkillInventoryEntry[],
+): ComputerSkill[] {
+  const managed = new Set(
+    inventory.filter((e) => e.managed).map((e) => pathKey(e.canonicalPath)),
+  );
+  // An older daemon does not say what can be adopted; then nothing is offered.
+  const known = inventory.some((e) => e.adoptable !== undefined);
+  const groups = new Map<string, SkillInventoryEntry[]>();
+  for (const entry of inventory) {
+    if (entry.managed || managed.has(pathKey(entry.canonicalPath))) continue;
+    groups.set(entry.name, [...(groups.get(entry.name) ?? []), entry]);
+  }
+  return [...groups]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, entries]) => {
+      const usable = entries.filter(
+        (e) => !known || (e.adoptable === true && e.checksum !== null),
+      );
+      const real = usable.filter((e) => e.kind === "real-dir");
+      const copies = new Map<string, SkillCopy>();
+      for (const e of real.length ? real : usable)
+        if (!copies.has(pathKey(e.canonicalPath)))
+          copies.set(pathKey(e.canonicalPath), {
+            canonicalPath: e.canonicalPath,
+            checksum: e.checksum ?? "",
+            modifiedAt: e.modifiedAt ?? null,
+            fileCount: e.fileCount,
+            bytes: e.bytes,
+          });
+      const kept = [...copies.values()];
+      const places = new Map<string, ComputerSkill["places"][number]>();
+      const providers = new Set<string>();
+      for (const e of entries) {
+        const seen = [e.provider, ...e.alsoVisibleTo.map((t) => t.provider)];
+        seen.forEach((provider) => providers.add(provider));
+        const place = places.get(pathKey(e.path)) ?? {
+          path: e.path,
+          kind: e.kind,
+          providers: [],
+        };
+        place.providers = [...new Set([...place.providers, ...seen])].sort(
+          byProvider,
+        );
+        places.set(pathKey(e.path), place);
+      }
+      return {
+        name,
+        description: entries[0]!.description,
+        origin: entries[0]!.origin ?? "personal",
+        providers: [...providers].sort(byProvider),
+        places: [...places.values()],
+        copies: kept,
+        seen: [
+          ...new Set(
+            usable.flatMap((e) => (e.checksum === null ? [] : [e.checksum])),
+          ),
+        ],
+        differ: new Set(kept.map((c) => c.checksum)).size > 1,
+        adoptable: known && kept.length > 0,
+        held: known && kept.length === 0,
+        reason: entries.find((e) => e.problems.length)?.problems[0] ?? null,
+        // The daemon replaces the folders of adoptable entries only; an alias
+        // inside a collection that leads to the same copy stays as it is.
+        folders: new Set(usable.map((e) => pathKey(e.path))).size,
+      };
+    });
+}
+
+/**
+ * The copy to keep unless the person picks another: the most recently changed,
+ * to the millisecond. On a tie the lower path wins, as in `lazooctl`, so a
+ * rerun picks the same copy whatever order the daemon listed them in.
+ */
+export function newestCopy(copies: SkillCopy[]): SkillCopy {
+  const time = (copy: SkillCopy) => Date.parse(copy.modifiedAt ?? "") || 0;
+  return copies.reduce((best, copy) =>
+    time(copy) > time(best) ||
+    (time(copy) === time(best) && copy.canonicalPath < best.canonicalPath)
+      ? copy
+      : best,
+  );
+}
+
+export function matchesFilter(
+  skill: { name: string; description: string },
+  query: string,
+): boolean {
+  const text = query.trim().toLowerCase();
+  return (
+    !text ||
+    skill.name.toLowerCase().includes(text) ||
+    skill.description.toLowerCase().includes(text)
+  );
 }

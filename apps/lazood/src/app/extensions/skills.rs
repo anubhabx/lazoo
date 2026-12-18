@@ -1,19 +1,23 @@
 use super::{
-    App, ExtensionService, PreviewHeader, extension_error, invalid_params, parse, store_error,
-    to_value,
+    App, ExtensionService, PreviewHeader, adopt, extension_error, invalid_params, parse,
+    root_owner, store_error, to_value,
 };
 use lazoo_protocol::RpcError;
 use lazoo_providers::{
     ProviderKind,
     extensions::{
         ExposureMode, ExtensionError, FileTree, LibrarySkill, SkillExposure, SkillInfo,
-        SkillLibrary, SkillSource, SkillTransaction, check_ancestors, protect_dir, read_tree,
-        stage_source, tree_checksum, verify_exposure,
+        SkillLibrary, SkillSource, SkillTransaction, check_ancestors, is_link, protect_dir,
+        read_tree, stage_source, tree_checksum, verify_exposure,
     },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 use uuid::Uuid;
 
 #[derive(Clone, Serialize)]
@@ -55,7 +59,11 @@ struct ExposeParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UnexposeParams {
     name: String,
+    /// Everything these harnesses hold under the name, or exactly the links in `paths`.
+    #[serde(default)]
     providers: Vec<ProviderKind>,
+    #[serde(default)]
+    paths: Vec<PathBuf>,
     expected_revision: u64,
 }
 #[derive(Deserialize)]
@@ -70,12 +78,33 @@ struct UpdatePreviewParams {
     name: String,
 }
 
-struct PreparedSkillMutation {
-    revision: u64,
-    before: SkillLibrary,
-    after: SkillLibrary,
-    trees: Vec<(PathBuf, Option<String>, Option<FileTree>)>,
-    preview_id: Option<Uuid>,
+/// A folder or link an added link exposure takes the place of, and what it must still be.
+pub(super) struct Replaced {
+    /// `"link"` or the content checksum.
+    pub expected: String,
+    /// The folder a replaced link must still resolve to.
+    pub owned: Option<PathBuf>,
+}
+
+pub(super) struct PreparedSkillMutation {
+    pub revision: u64,
+    pub before: SkillLibrary,
+    pub after: SkillLibrary,
+    pub trees: Vec<(PathBuf, Option<String>, Option<FileTree>)>,
+    pub preview_id: Option<Uuid>,
+    pub replaces: BTreeMap<PathBuf, Replaced>,
+}
+
+/// Whether a recorded link or copy is still on disk in its own form: a record of one that has
+/// gone shows a harness nothing. A copy's bytes are checked when it is replaced, and an update
+/// has already recorded the new hash by the time this is asked.
+fn shows(exposure: &SkillExposure) -> bool {
+    match exposure.mode {
+        ExposureMode::Link => verify_exposure(exposure).is_ok(),
+        ExposureMode::Copy => {
+            fs::symlink_metadata(&exposure.path).is_ok_and(|meta| !is_link(&meta))
+        }
+    }
 }
 
 impl App {
@@ -100,6 +129,14 @@ impl App {
             .iter()
             .find(|s| s.info.name == request.name)
             .ok_or_else(|| invalid_params("skill is not in the Lazoo library"))?;
+        if skill.adopted {
+            // Its recorded source is now a link to the library copy: an update would compare it with itself.
+            return Err(RpcError {
+                code: "LZ-SKILL-NO-SOURCE".into(),
+                message: "This skill was brought in from this computer, so there is no source to update it from.".into(),
+                data: None,
+            });
+        }
         self.create_skill_preview(skill.source.clone(), Some(request.name), service)
             .await
     }
@@ -166,6 +203,7 @@ impl App {
             "skill.install" | "skill.update" => {
                 self.prepare_install(method, &parse(params)?, service)?
             }
+            "skill.adopt" => self.prepare_adopt(params)?,
             "skill.expose" => {
                 let request: ExposeParams = parse(params)?;
                 let (_, before) = self.check_extension_revision(request.expected_revision)?;
@@ -177,17 +215,28 @@ impl App {
                     after,
                     trees: Vec::new(),
                     preview_id: None,
+                    replaces: BTreeMap::new(),
                 }
             }
             "skill.unexpose" => {
                 let request: UnexposeParams = parse(params)?;
                 let (_, before) = self.check_extension_revision(request.expected_revision)?;
-                if request.providers.is_empty() {
-                    return Err(invalid_params("providers must not be empty"));
+                if request.providers.is_empty() == request.paths.is_empty() {
+                    return Err(invalid_params("name either providers or paths"));
+                }
+                if request.paths.iter().any(|path| {
+                    !before
+                        .exposures
+                        .iter()
+                        .any(|e| e.name == request.name && &e.path == path)
+                }) {
+                    return Err(invalid_params("a path is not a link of this skill"));
                 }
                 let mut after = before.clone();
                 after.exposures.retain(|e| {
-                    e.name != request.name || !request.providers.contains(&e.target.provider)
+                    e.name != request.name
+                        || !(request.providers.contains(&e.target.provider)
+                            || request.paths.contains(&e.path))
                 });
                 PreparedSkillMutation {
                     revision: request.expected_revision,
@@ -195,6 +244,7 @@ impl App {
                     after,
                     trees: Vec::new(),
                     preview_id: None,
+                    replaces: BTreeMap::new(),
                 }
             }
             "skill.remove" => {
@@ -219,6 +269,7 @@ impl App {
                     after,
                     trees,
                     preview_id: None,
+                    replaces: BTreeMap::new(),
                 }
             }
             _ => return Err(invalid_params("unknown skill mutation")),
@@ -226,7 +277,7 @@ impl App {
         self.apply_skills(method, prepared, service).await
     }
 
-    fn library_path(&self, name: &str) -> PathBuf {
+    pub(super) fn library_path(&self, name: &str) -> PathBuf {
         self.extension_root().join("library").join(name)
     }
 
@@ -310,6 +361,7 @@ impl App {
                 source: preview.source.clone(),
                 resolved_revision: preview.resolved_revision.clone(),
                 revision: old.as_ref().map_or(1, |s| s.revision + 1),
+                adopted: false,
             };
             after.library.retain(|s| s.info.name != *name);
             after.library.push(new);
@@ -330,6 +382,7 @@ impl App {
             after,
             trees,
             preview_id: Some(request.preview_id),
+            replaces: BTreeMap::new(),
         })
     }
 
@@ -348,6 +401,7 @@ impl App {
             .clone();
         let homes = self.extension_homes()?;
         let (inventory, _) = super::inventory::inventory(&homes, library);
+        let before = library.exposures.clone();
         for home in homes
             .iter()
             .filter(|h| providers.contains(&h.target.provider))
@@ -360,6 +414,16 @@ impl App {
             .map_err(extension_error)?;
             let existing = library.exposures.iter().find(|e| e.path == path).cloned();
             if existing.is_none() {
+                // A link in a folder this harness also reads already shows it; a second copy would double it.
+                if before.iter().any(|e| {
+                    e.name == name
+                        && e.path
+                            .parent()
+                            .is_some_and(|root| home.skill_roots.iter().any(|r| r == root))
+                        && shows(e)
+                }) {
+                    continue;
+                }
                 // Shared roots can introduce a collision even when the dedicated destination is empty.
                 if inventory.iter().any(|e| {
                     e["target"] == to_value(&home.target)
@@ -374,6 +438,10 @@ impl App {
                 }
             }
             library.exposures.retain(|e| e.path != path);
+            let shared = path
+                .parent()
+                .and_then(|root| root_owner(&homes, root))
+                .is_some_and(|(_, shared)| shared);
             library.exposures.push(SkillExposure {
                 name: name.into(),
                 target: home.target.clone(),
@@ -381,6 +449,7 @@ impl App {
                 mode,
                 checksum: skill.info.checksum.clone(),
                 library_path: self.library_path(name),
+                shared,
             });
         }
         Ok(())
@@ -399,6 +468,7 @@ impl App {
             after,
             trees,
             preview_id,
+            replaces,
         } = prepared;
         // Validate every touched owned exposure before the first filesystem mutation.
         let changed = |e: &SkillExposure, other: &SkillLibrary| {
@@ -476,8 +546,16 @@ impl App {
                             .await?;
                     }
                     ExposureMode::Link => {
+                        // An adoption puts the link where a folder or another link was.
+                        let replaced = replaces.get(&e.path);
                         transaction
-                            .replace(&e.path, None, None, Some(&e.library_path), None)
+                            .replace(
+                                &e.path,
+                                replaced.map(|r| r.expected.as_str()),
+                                None,
+                                Some(&e.library_path),
+                                replaced.and_then(|r| r.owned.as_deref()),
+                            )
                             .await?;
                     }
                 }
@@ -502,12 +580,22 @@ impl App {
                 )
             }
         };
-        let outcome = json!({"operationId":operation_id,"kind":"skill","method":method,"status":status,"error":error,"backupDirectory":journal_dir,"requiresProviderRestart":true});
+        let mut outcome = json!({"operationId":operation_id,"kind":"skill","method":method,"status":status,"error":error,"backupDirectory":journal_dir,"requiresProviderRestart":true});
+        let (redundant, kept) = if method == "skill.adopt" && status == "applied" {
+            adopt::classify_backups(&transaction.changes, &after)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if method == "skill.adopt" {
+            outcome["keptBackups"] = json!(kept);
+        }
         let revision = self
             .store
             .finish_extension_operation(revision, &state, &outcome, recovery_needed)
             .map_err(store_error)?;
         self.publish_events()?;
+        // Only after the ledger says applied: a crash before this leaves extra backups, never fewer.
+        adopt::discard_backups(&redundant);
         if let Some(id) = preview_id
             && let Some(preview) = service.skills.remove(&id)
         {

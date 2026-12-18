@@ -609,12 +609,19 @@ pub(crate) fn governed_config_conflict(
     project_config_conflict(cwd, home).or_else(|| global_config_conflict(home, config_home))
 }
 
+/// Windows spells one directory with either separator and any case.
+fn same_directory(left: &Path, right: &Path) -> bool {
+    let parts = |path: &Path| {
+        path.components()
+            .map(|part| part.as_os_str().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    parts(left) == parts(right)
+}
+
 fn project_config_conflict(cwd: &Path, home: Option<&Path>) -> Option<String> {
     for directory in cwd.ancestors() {
-        if home.is_some_and(|home| {
-            home.to_string_lossy()
-                .eq_ignore_ascii_case(&directory.to_string_lossy())
-        }) {
+        if home.is_some_and(|home| same_directory(home, directory)) {
             break;
         }
         let dot_directory = directory.join(".opencode");
@@ -803,6 +810,12 @@ mod tests {
         // agent-scoped in a bare `~/.opencode` (OpenCode's own installation).
         assert_eq!(
             governed_config_conflict(&work, &none, Some(home), None),
+            None
+        );
+        // The same home, spelled with forward slashes and another case.
+        let spelled = home.to_string_lossy().replace('\\', "/").to_uppercase();
+        assert_eq!(
+            governed_config_conflict(&work, &none, Some(Path::new(&spelled)), None),
             None
         );
         std::fs::create_dir(work.join(".opencode")).unwrap();

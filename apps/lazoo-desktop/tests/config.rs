@@ -87,7 +87,8 @@ fn main_capability_allows_only_core_window_and_desktop_bridge_commands() {
             "allow-voice-overlay",
             "allow-voice-open-microphone-settings",
             "allow-workflows-load",
-            "allow-workflows-save"
+            "allow-workflows-save",
+            "allow-pick-folder"
         ])
     );
 }

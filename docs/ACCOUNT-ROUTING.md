@@ -293,6 +293,51 @@ and [OpenCode token schema](https://github.com/anomalyco/opencode/blob/dev/packa
 
 Current-slice checks and limits are recorded in the [routing preferences verification](verification/2026-11-03-account-routing-preferences.md).
 
+## What a login can do
+
+`provider.describe` asks the harness itself who a login is and which models it offers. It sends
+no model prompt and spends no quota, so the desktop can use it to name an account after the email
+that signed in, to check an API key, and to fill a model picker. The contract and the source for
+each harness are in the [release feedback spec](superpowers/specs/2026-12-17-release-feedback.md).
+
+```powershell
+lazooctl provider describe codex
+lazooctl provider describe claude-code --account-id <account-id> --refresh
+```
+
+```typescript
+// provider.describe { provider: string, accountId?: string | null, refresh?: boolean }
+// accountId null or omitted: the harness's own login on this computer.
+// -> { version: 1, provider, accountId, observedAt,
+//      identity: { state: "signed-in" | "signed-out" | "action-needed" | "unknown",
+//        method: "subscription" | "api-key" | null, email, organization, plan, detail },
+//      models: Array<{ id, name, description, group, efforts, defaultEffort, isDefault, older }>,
+//      modelsDetail: string | null, windows: UsageWindow[] }
+```
+
+A native profile is asked with its own launch environment and profile directory, so the answer is
+about that account and not the personal login. Claude Code, Codex, OpenCode, Antigravity and GitHub
+Copilot are asked through their own commands; an API key is checked with one `GET /models`
+(OpenAI and Anthropic protocols), over HTTPS or loopback only, with header authentication and no
+redirects. Any other key type reads "unknown" until it is first used. GitHub Copilot lists models
+only when its ACP `session/new` advertises them; version 1.0.79 does not.
+
+Every child process runs in a Job Object with 20 seconds and 4 MiB of output, and dies with its job
+when the call ends or is cancelled. Claude Code runs in an empty directory of Lazoo's and without
+the variables a parent Claude Code session sets. Answers are cached in memory per provider and
+account for 10 minutes; a signed-out, action-needed or failed answer for 15 seconds, so the owner
+sees a fix straight away. `refresh: true` skips the cache, concurrent calls for one login share one
+query, and putting, removing or signing in an account drops its entry. Because a cold harness can
+take longer than the desktop's 5 second read deadline, the desktop calls it as a mutation.
+
+Email, organization and plan go back to the caller only: the daemon never logs or stores them or
+puts them on an event. The desktop keeps one thing: an account added by signing in is named after
+its email, and that name is stored and published like any label the owner types. `detail` and `modelsDetail` are fixed sentences that tell the owner what to do, never harness
+output. A query that fails is a result with `state: "unknown"`, not an RPC error. Antigravity's
+`status: "ERROR"` is `action-needed` ("Google needs you to verify this account. Run agy in a
+terminal and follow its link.") and the same sentence follows `provider authentication is not ready:`
+in the provider's readiness reason.
+
 ## Performance and research
 
 Native session selection adds a local database transaction and private environment

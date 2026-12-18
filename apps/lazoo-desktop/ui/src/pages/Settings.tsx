@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   Avatar,
@@ -24,6 +24,7 @@ import type {
 } from "../lib/protocol";
 import { asFailure } from "../lib/bridge";
 import { Failure, useRead } from "../lib/useRead";
+import { EffortPicker, ModelPicker } from "../components/ModelPicker";
 import { AddProjectDialog } from "../components/Rail";
 import { AccountsPage } from "./Accounts";
 import { PluginsPage } from "./Plugins";
@@ -239,59 +240,273 @@ function General() {
   );
 }
 
+const EMPLOYEE_HARNESSES = [
+  "codex",
+  "claude-code",
+  "github-copilot",
+  "opencode",
+  "antigravity",
+];
+
+interface EmployeeForm {
+  name: string;
+  provider: string;
+  role: string;
+  model: string;
+  reasoningEffort: string;
+  authorityMode: AuthorityMode;
+  checkoutPolicy: "isolated" | "read-only";
+}
+
+const BLANK_EMPLOYEE: EmployeeForm = {
+  name: "",
+  provider: "codex",
+  role: "",
+  model: "",
+  reasoningEffort: "",
+  authorityMode: "ask",
+  checkoutPolicy: "isolated",
+};
+
+function formFor(employee: EmployeeRecord | null): EmployeeForm {
+  if (!employee) return BLANK_EMPLOYEE;
+  return {
+    name: employee.name,
+    provider: employee.provider,
+    role: employee.role,
+    model: employee.model ?? "",
+    reasoningEffort: employee.reasoningEffort ?? "",
+    authorityMode: employee.authorityMode,
+    checkoutPolicy: employee.checkoutPolicy as EmployeeForm["checkoutPolicy"],
+  };
+}
+
+/** One form for a new employee and for editing one. */
+function EmployeeDialog({
+  open,
+  employee,
+  detected,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  /** The employee being edited; null creates one. */
+  employee: EmployeeRecord | null;
+  detected: ProviderListEntry[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const store = useStore();
+  const [form, setForm] = useState<EmployeeForm>(() => formFor(employee));
+  // Each opening, closing or switch of employee starts a new generation, so a
+  // save that finishes late cannot close a dialog that is no longer its own.
+  const generation = useRef(0);
+  useEffect(() => {
+    generation.current += 1;
+    if (open) setForm(formFor(employee));
+  }, [open, employee]);
+  const editing = employee !== null;
+
+  function patch(next: Partial<EmployeeForm>) {
+    setForm((value) => ({ ...value, ...next }));
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    const name = form.name.trim();
+    if (!name) return;
+    const started = generation.current;
+    const result = employee
+      ? await store.mutate(
+          "employee.update",
+          {
+            id: employee.id,
+            expectedRevision: employee.configurationRevision,
+            name,
+            role: form.role.trim(),
+            // Empty clears it, back to the harness default.
+            model: form.model.trim(),
+            reasoningEffort: form.reasoningEffort.trim(),
+            authorityMode: form.authorityMode,
+            checkoutPolicy: form.checkoutPolicy,
+            // What the form does not show is sent back as it is.
+            instructions: employee.instructions,
+            nativeSettings: employee.nativeSettings,
+            activationPolicy: employee.activationPolicy,
+            idleTimeoutSeconds: employee.idleTimeoutSeconds,
+            enabled: employee.enabled,
+          },
+          `employee.update:${employee.id}:${employee.configurationRevision}`,
+        )
+      : await store.mutate(
+          "employee.create",
+          {
+            name,
+            provider: form.provider,
+            role: form.role.trim(),
+            instructions: "",
+            model: form.model.trim() || null,
+            reasoningEffort: form.reasoningEffort.trim() || null,
+            nativeSettings: {},
+            authorityMode: form.authorityMode,
+            checkoutPolicy: form.checkoutPolicy,
+            activationPolicy: "manual",
+            idleTimeoutSeconds: 0,
+            enabled: true,
+          },
+          `employee.create:${name}:${form.provider}`,
+        );
+    if (!result) return;
+    onSaved();
+    if (generation.current === started) onClose();
+    store.toast({
+      tone: "info",
+      title: editing ? "Employee updated" : "Employee created",
+      detail: name,
+    });
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={editing ? `Edit ${employee.name}` : "New employee"}
+      description={
+        editing
+          ? "Changes apply to the next session this employee starts."
+          : "A named identity on one harness. Lazoo probes the harness once; it does not start a model."
+      }
+      width={560}
+    >
+      <form className="stack" onSubmit={(event) => void save(event)}>
+        <div className="form-grid">
+          <Field label="Name" htmlFor="emp-name">
+            <input
+              id="emp-name"
+              className="input"
+              data-autofocus
+              required
+              value={form.name}
+              onChange={(event) => patch({ name: event.target.value })}
+            />
+          </Field>
+          <Field
+            label="Harness"
+            htmlFor="emp-provider"
+            hint={
+              editing
+                ? "To use another harness, create a new employee."
+                : detected.length
+                  ? undefined
+                  : "No harness detected on this machine yet."
+            }
+          >
+            <select
+              id="emp-provider"
+              className="select"
+              value={form.provider}
+              disabled={editing}
+              onChange={(event) =>
+                // The model and effort belong to the harness they were chosen on.
+                patch({
+                  provider: event.target.value,
+                  model: "",
+                  reasoningEffort: "",
+                })
+              }
+            >
+              {EMPLOYEE_HARNESSES.map((provider) => (
+                <option key={provider} value={provider}>
+                  {providerLabel(provider)}
+                  {detected.some((entry) => entry.provider === provider)
+                    ? ""
+                    : " (not detected)"}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Role" htmlFor="emp-role">
+            <input
+              id="emp-role"
+              className="input"
+              placeholder="e.g. backend"
+              value={form.role}
+              onChange={(event) => patch({ role: event.target.value })}
+            />
+          </Field>
+          <Field label="Model" htmlFor="emp-model">
+            <ModelPicker
+              id="emp-model"
+              provider={form.provider}
+              value={form.model}
+              onChange={(model) => patch({ model })}
+            />
+          </Field>
+          <Field label="Reasoning effort" htmlFor="emp-effort">
+            <EffortPicker
+              id="emp-effort"
+              provider={form.provider}
+              model={form.model}
+              value={form.reasoningEffort}
+              onChange={(reasoningEffort) => patch({ reasoningEffort })}
+            />
+          </Field>
+          <Field label="Authority ceiling" htmlFor="emp-authority">
+            <select
+              id="emp-authority"
+              className="select"
+              value={form.authorityMode}
+              onChange={(event) =>
+                patch({ authorityMode: event.target.value as AuthorityMode })
+              }
+            >
+              <option value="ask">Ask</option>
+              <option value="self-decision">Self-decision</option>
+              <option value="full-autonomy">Full autonomy</option>
+            </select>
+          </Field>
+          <Field label="Checkout policy" htmlFor="emp-checkout">
+            <select
+              id="emp-checkout"
+              className="select"
+              value={form.checkoutPolicy}
+              onChange={(event) =>
+                patch({
+                  checkoutPolicy: event.target
+                    .value as EmployeeForm["checkoutPolicy"],
+                })
+              }
+            >
+              <option value="isolated">Isolated worktree</option>
+              <option value="read-only">Read-only</option>
+            </select>
+          </Field>
+        </div>
+        <div className="form-actions">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={!form.name.trim()}>
+            {editing ? "Save changes" : "Create employee"}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 function Employees() {
   const store = useStore();
   useAppState();
   const employees = useRead<EmployeeRecord[]>("employee.list");
   const providers = useRead<ProviderListEntry[]>("provider.list");
-  const [form, setForm] = useState({
-    name: "",
-    provider: "codex",
-    role: "",
-    model: "",
-    reasoningEffort: "",
-    authorityMode: "ask" as AuthorityMode,
-    checkoutPolicy: "isolated" as "isolated" | "read-only",
-  });
-  const [adding, setAdding] = useState(false);
+  const [open, setOpen] = useState(false);
+  // The employee being edited; null while creating.
+  const [shown, setShown] = useState<EmployeeRecord | null>(null);
 
-  async function create(event: FormEvent) {
-    event.preventDefault();
-    if (!form.name.trim()) return;
-    const result = await store.mutate(
-      "employee.create",
-      {
-        name: form.name.trim(),
-        provider: form.provider,
-        role: form.role.trim(),
-        instructions: "",
-        model: form.model.trim() || null,
-        reasoningEffort: form.reasoningEffort.trim() || null,
-        nativeSettings: {},
-        authorityMode: form.authorityMode,
-        checkoutPolicy: form.checkoutPolicy,
-        activationPolicy: "manual",
-        idleTimeoutSeconds: 0,
-        enabled: true,
-      },
-      `employee.create:${form.name.trim()}:${form.provider}`,
-    );
-    if (result) {
-      setForm((value) => ({
-        ...value,
-        name: "",
-        role: "",
-        model: "",
-        reasoningEffort: "",
-      }));
-      employees.reload();
-      setAdding(false);
-      store.toast({
-        tone: "info",
-        title: "Employee created",
-        detail: form.name.trim(),
-      });
-    }
+  function show(employee: EmployeeRecord | null) {
+    setShown(employee);
+    setOpen(true);
   }
 
   async function disable(employee: EmployeeRecord) {
@@ -316,7 +531,7 @@ function Employees() {
             <Button variant="ghost" onClick={() => store.openSetup()}>
               Set up agents
             </Button>
-            <Button variant="primary" onClick={() => setAdding(true)}>
+            <Button variant="primary" onClick={() => show(null)}>
               New employee
             </Button>
           </>
@@ -333,8 +548,6 @@ function Employees() {
                 <th>Role</th>
                 <th>Model</th>
                 <th>Authority</th>
-                <th>Activation</th>
-                <th>Enabled</th>
                 <th />
               </tr>
             </thead>
@@ -349,6 +562,7 @@ function Employees() {
                         size={20}
                       />
                       {employee.name}
+                      {employee.enabled ? null : <Badge>disabled</Badge>}
                     </span>
                   </td>
                   <td>{providerLabel(employee.provider)}</td>
@@ -360,19 +574,21 @@ function Employees() {
                       className="cell-truncate"
                       title={employee.model ?? undefined}
                     >
-                      {employee.model ?? "—"}
+                      {employee.model ?? "harness default"}
+                      {employee.reasoningEffort
+                        ? ` · ${employee.reasoningEffort}`
+                        : ""}
                     </span>
                   </td>
                   <td>{authorityLabel(employee.authorityMode)}</td>
-                  <td>{words(employee.activationPolicy)}</td>
-                  <td>
-                    {employee.enabled ? (
-                      <Badge tone="success">enabled</Badge>
-                    ) : (
-                      <Badge>disabled</Badge>
-                    )}
-                  </td>
-                  <td>
+                  <td className="cell-actions">
+                    <Button
+                      variant="ghost"
+                      aria-label={`Edit ${employee.name}`}
+                      onClick={() => show(employee)}
+                    >
+                      Edit
+                    </Button>
                     {employee.enabled ? (
                       <Button
                         variant="ghost"
@@ -395,145 +611,13 @@ function Employees() {
       ) : employees.error ? null : (
         <TableSkeleton rows={3} />
       )}
-      <Dialog
-        open={adding}
-        onClose={() => setAdding(false)}
-        title="New employee"
-        description="A named identity on one harness. Lazoo probes the harness once; it does not start a model."
-        width={560}
-      >
-        <form className="stack" onSubmit={(event) => void create(event)}>
-          <div className="form-grid">
-            <Field label="Name" htmlFor="emp-name">
-              <input
-                id="emp-name"
-                className="input"
-                data-autofocus
-                required
-                value={form.name}
-                onChange={(event) =>
-                  setForm({ ...form, name: event.target.value })
-                }
-              />
-            </Field>
-            <Field
-              label="Harness"
-              htmlFor="emp-provider"
-              hint={
-                detected.length
-                  ? undefined
-                  : "No harness detected on this machine yet."
-              }
-            >
-              <select
-                id="emp-provider"
-                className="select"
-                value={form.provider}
-                onChange={(event) =>
-                  setForm({ ...form, provider: event.target.value })
-                }
-              >
-                {[
-                  "codex",
-                  "claude-code",
-                  "github-copilot",
-                  "opencode",
-                  "antigravity",
-                ].map((provider) => (
-                  <option key={provider} value={provider}>
-                    {providerLabel(provider)}
-                    {detected.some((entry) => entry.provider === provider)
-                      ? ""
-                      : " (not detected)"}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Role" htmlFor="emp-role">
-              <input
-                id="emp-role"
-                className="input"
-                placeholder="e.g. backend"
-                value={form.role}
-                onChange={(event) =>
-                  setForm({ ...form, role: event.target.value })
-                }
-              />
-            </Field>
-            <Field
-              label="Model"
-              htmlFor="emp-model"
-              hint="Leave empty for the harness default."
-            >
-              <input
-                id="emp-model"
-                className="input"
-                value={form.model}
-                onChange={(event) =>
-                  setForm({ ...form, model: event.target.value })
-                }
-              />
-            </Field>
-            <Field label="Reasoning effort" htmlFor="emp-effort">
-              <input
-                id="emp-effort"
-                className="input"
-                placeholder="e.g. high"
-                value={form.reasoningEffort}
-                onChange={(event) =>
-                  setForm({ ...form, reasoningEffort: event.target.value })
-                }
-              />
-            </Field>
-            <Field label="Authority ceiling" htmlFor="emp-authority">
-              <select
-                id="emp-authority"
-                className="select"
-                value={form.authorityMode}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    authorityMode: event.target.value as AuthorityMode,
-                  })
-                }
-              >
-                <option value="ask">Ask</option>
-                <option value="self-decision">Self-decision</option>
-                <option value="full-autonomy">Full autonomy</option>
-              </select>
-            </Field>
-            <Field label="Checkout policy" htmlFor="emp-checkout">
-              <select
-                id="emp-checkout"
-                className="select"
-                value={form.checkoutPolicy}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    checkoutPolicy: event.target.value as
-                      "isolated" | "read-only",
-                  })
-                }
-              >
-                <option value="isolated">Isolated worktree</option>
-                <option value="read-only">Read-only</option>
-              </select>
-            </Field>
-          </div>
-          <div className="form-actions">
-            <Button variant="ghost" onClick={() => setAdding(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={!form.name.trim()}
-            >
-              Create employee
-            </Button>
-          </div>
-        </form>
-      </Dialog>
+      <EmployeeDialog
+        open={open}
+        employee={shown}
+        detected={detected}
+        onClose={() => setOpen(false)}
+        onSaved={employees.reload}
+      />
     </Page>
   );
 }

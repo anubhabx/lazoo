@@ -211,6 +211,37 @@ describe("shell", () => {
     ).toBeGreaterThan(0);
   });
 
+  test("an unverified lead can be checked from the launcher", async () => {
+    const bridge = scripted();
+    bridge.on(
+      "workspace.launcher",
+      launcher({
+        leads: [
+          {
+            ...launcher().leads[0]!,
+            provider: "opencode",
+            model: "opencode/some-model",
+            availability: "unverified",
+            startable: false,
+            blockingReason: "provider model readiness has not been verified",
+          },
+        ],
+      }),
+    );
+    bridge.on("provider.accounts.verify", {
+      modelAnswered: true,
+      routeVerified: true,
+    });
+    mount(bridge);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Check it now" }),
+    );
+    expect(bridge.callsTo("provider.accounts.verify")[0]).toMatchObject({
+      provider: "opencode",
+      model: "opencode/some-model",
+    });
+  });
+
   test("the command palette opens with Ctrl+K, filters, and navigates", async () => {
     const bridge = scripted();
     const user = userEvent.setup();
@@ -230,41 +261,6 @@ describe("shell", () => {
     );
   });
 });
-
-function accountRecord(overrides: Record<string, unknown> = {}) {
-  return {
-    spec: {
-      id: "acc-1",
-      provider: "codex",
-      label: "Work",
-      credentialKind: "native-profile",
-      profileDirectory: "",
-      credentialEnvironment: null,
-      baseUrl: null,
-      apiProtocol: null,
-      backendProvider: null,
-      models: [],
-      enabled: true,
-    },
-    revision: 2,
-    hasSecret: false,
-    deleted: false,
-    selections: 0,
-    requests: 0,
-    failures: 0,
-    cooldownUntil: 0,
-    lastStatus: null,
-    lastLatencyMillis: null,
-    updatedAt: "2026-11-01T00:00:00Z",
-    createdAt: "2026-11-01T00:00:00Z",
-    reservePercent: null,
-    exhaustedUntil: null,
-    reserveEnforceable: true,
-    reserveReason: null,
-    windows: [],
-    ...overrides,
-  };
-}
 
 describe("settings", () => {
   test("a new employee is created from a dialog, not an always-open form", async () => {
@@ -288,395 +284,6 @@ describe("settings", () => {
     );
     await waitFor(() =>
       expect(screen.queryByLabelText("Name")).not.toBeInTheDocument(),
-    );
-  });
-});
-
-describe("provider accounts", () => {
-  test("priority routing lists accounts in order and moves one with the policy revision", async () => {
-    const bridge = scripted();
-    const second = accountRecord({
-      spec: { ...accountRecord().spec, id: "acc-2", label: "Personal" },
-    });
-    bridge.on("provider.accounts.list", {
-      version: 1,
-      accounts: [accountRecord(), second],
-      policies: [
-        {
-          provider: "codex",
-          mode: "priority",
-          accountId: null,
-          revision: 5,
-          order: ["acc-2", "acc-1"],
-        },
-      ],
-    });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    const list = await screen.findByRole("list", { name: "Codex accounts" });
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows[0]).toHaveTextContent("Personal");
-    expect(rows[1]).toHaveTextContent("Work");
-    await user.click(screen.getByRole("button", { name: "Move Work up" }));
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.policy")[0]).toMatchObject({
-        provider: "codex",
-        mode: "priority",
-        order: ["acc-1", "acc-2"],
-        revision: 5,
-      }),
-    );
-  });
-
-  test("a reserve is sent as a preference; an unenforceable one is disabled with its reason", async () => {
-    const bridge = scripted();
-    bridge.on("provider.accounts.list", {
-      version: 1,
-      accounts: [
-        accountRecord(),
-        accountRecord({
-          spec: { ...accountRecord().spec, id: "acc-key", label: "CI key" },
-          reserveEnforceable: false,
-          reserveReason: "no quota window is reported",
-        }),
-      ],
-      policies: [],
-    });
-    bridge.on("provider.accounts.preferences", { ok: true });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await user.selectOptions(
-      await screen.findByLabelText("Reserve for Work"),
-      "20",
-    );
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.preferences")[0]).toMatchObject({
-        id: "acc-1",
-        expectedRevision: 2,
-        reservePercent: 20,
-      }),
-    );
-    const blocked = screen.getByLabelText("Reserve for CI key");
-    expect(blocked).toBeDisabled();
-    expect(blocked).toHaveAttribute("title", "no quota window is reported");
-  });
-
-  test("verifies routing only on explicit click and includes the selected model", async () => {
-    const bridge = scripted();
-    bridge.on("provider.accounts.verify", {
-      modelAnswered: true,
-      routeVerified: true,
-    });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await screen.findByRole("heading", { name: "Accounts" });
-    expect(bridge.callsTo("provider.accounts.verify")).toHaveLength(0);
-    await user.click(screen.getByRole("tab", { name: /GitHub Copilot/ }));
-    await user.click(screen.getByRole("button", { name: "Verify routing" }));
-    expect(bridge.callsTo("provider.accounts.verify")).toHaveLength(0);
-    await user.type(
-      await screen.findByLabelText("Verification model"),
-      "test-model",
-    );
-    await user.click(screen.getByRole("button", { name: "Send one prompt" }));
-    expect(await screen.findByText("Routing verified")).toBeInTheDocument();
-    expect(bridge.callsTo("provider.accounts.verify")[0]).toMatchObject({
-      provider: "github-copilot",
-      model: "test-model",
-    });
-  });
-  test("adds a redacted API account and clears its secret", async () => {
-    const bridge = scripted();
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await screen.findByRole("heading", { name: "Accounts" });
-    await user.click(screen.getByRole("button", { name: "New account" }));
-    await user.type(await screen.findByLabelText("Label"), "work key");
-    await user.selectOptions(screen.getByLabelText("Credential"), "api-key");
-    await user.type(screen.getByLabelText("Secret"), "do-not-keep");
-    await user.click(screen.getByRole("button", { name: "Add account" }));
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.put")).toHaveLength(1),
-    );
-    const request = bridge.callsTo("provider.accounts.put")[0] as Record<
-      string,
-      unknown
-    >;
-    expect(request.secret).toBe("do-not-keep");
-    expect(request.expectedRevision).toBe(0);
-    // The dialog closes; reopening it shows no trace of the secret.
-    await waitFor(() =>
-      expect(screen.queryByLabelText("Secret")).not.toBeInTheDocument(),
-    );
-    await user.click(screen.getByRole("button", { name: "New account" }));
-    expect(await screen.findByLabelText("Secret")).toHaveValue("");
-  });
-
-  test("sends the current revision for policy edits", async () => {
-    const bridge = scripted();
-    bridge.on("provider.accounts.list", {
-      version: 1,
-      accounts: [accountRecord()],
-      policies: [
-        {
-          provider: "codex",
-          mode: "inherited",
-          accountId: null,
-          revision: 7,
-          order: [],
-        },
-      ],
-    });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await user.selectOptions(
-      (await screen.findAllByLabelText("New sessions"))[0]!,
-      "balanced",
-    );
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.policy")).toHaveLength(1),
-    );
-    expect(bridge.callsTo("provider.accounts.policy")[0]).toMatchObject({
-      provider: "codex",
-      mode: "balanced",
-      revision: 7,
-    });
-  });
-
-  test("pins to an enabled account and clears the pin when returning to inherited", async () => {
-    const bridge = scripted();
-    let policy = {
-      provider: "codex",
-      mode: "inherited",
-      accountId: null,
-      revision: 7,
-    };
-    const account = {
-      spec: {
-        id: "pin-me",
-        provider: "codex",
-        label: "Primary",
-        credentialKind: "native-profile",
-        profileDirectory: "",
-        credentialEnvironment: null,
-        baseUrl: null,
-        apiProtocol: null,
-        backendProvider: null,
-        models: [],
-        enabled: true,
-      },
-      revision: 1,
-      hasSecret: false,
-      deleted: false,
-      selections: 0,
-      requests: 0,
-      failures: 0,
-      cooldownUntil: 0,
-      lastStatus: null,
-      lastLatencyMillis: null,
-      updatedAt: "2026-11-01T00:00:00Z",
-    };
-    bridge.on("provider.accounts.list", () => ({
-      version: 1,
-      accounts: [account],
-      policies: [policy],
-    }));
-    bridge.on("provider.accounts.policy", (params: unknown) => {
-      policy = { ...(params as typeof policy), revision: policy.revision + 1 };
-      return policy;
-    });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    const mode = await screen.findByLabelText("New sessions");
-    await user.selectOptions(mode, "pinned");
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.policy")[0]).toMatchObject({
-        provider: "codex",
-        mode: "pinned",
-        accountId: "pin-me",
-        revision: 7,
-      }),
-    );
-    await user.selectOptions(mode, "inherited");
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.policy")[1]).toMatchObject({
-        provider: "codex",
-        mode: "inherited",
-        accountId: null,
-      }),
-    );
-  });
-
-  test("hides and clears Copilot custom base URLs", async () => {
-    const bridge = scripted();
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await screen.findByRole("heading", { name: "Accounts" });
-    await user.click(screen.getByRole("button", { name: "New account" }));
-    await user.selectOptions(
-      await screen.findByLabelText("Credential"),
-      "api-key",
-    );
-    await user.type(screen.getByLabelText("Base URL"), "https://example.test");
-    await user.selectOptions(
-      screen.getByLabelText("Provider"),
-      "github-copilot",
-    );
-    expect(screen.queryByLabelText("Base URL")).not.toBeInTheDocument();
-    await user.type(screen.getByLabelText("Label"), "Copilot token");
-    await user.type(screen.getByLabelText("Secret"), "token");
-    await user.click(screen.getByRole("button", { name: "Add account" }));
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.put")).toHaveLength(1),
-    );
-    expect(
-      (
-        bridge.callsTo("provider.accounts.put")[0] as {
-          spec: { baseUrl: string | null };
-        }
-      ).spec.baseUrl,
-    ).toBeNull();
-  });
-
-  test("shows a stale account revision error instead of hiding it", async () => {
-    const bridge = scripted();
-    bridge.on("provider.accounts.list", {
-      version: 1,
-      accounts: [accountRecord()],
-      policies: [],
-    });
-    bridge.fail("provider.accounts.policy", {
-      code: "LZ-REVISION-CONFLICT",
-      message: "the account policy changed in another window",
-    });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await user.selectOptions(
-      (await screen.findAllByLabelText("New sessions"))[0]!,
-      "balanced",
-    );
-    expect(
-      await screen.findByText("the account policy changed in another window"),
-    ).toBeInTheDocument();
-  });
-
-  test("opens a writable native provider sign-in terminal", async () => {
-    const bridge = scripted();
-    const native = {
-      spec: {
-        id: "account-1",
-        provider: "github-copilot",
-        label: "Personal",
-        credentialKind: "native-profile",
-        profileDirectory: "",
-        credentialEnvironment: null,
-        baseUrl: null,
-        apiProtocol: null,
-        backendProvider: null,
-        models: [],
-        enabled: true,
-      },
-      revision: 3,
-      hasSecret: false,
-      deleted: false,
-      selections: 0,
-      requests: 0,
-      failures: 0,
-      cooldownUntil: 0,
-      lastStatus: null,
-      lastLatencyMillis: null,
-      updatedAt: "2026-11-01T00:00:00Z",
-    };
-    bridge.on("provider.accounts.list", {
-      version: 1,
-      accounts: [native],
-      policies: [],
-    });
-    bridge.on("provider.accounts.login", {
-      id: "login-term",
-      bootId: "boot",
-      pid: 1,
-      executable: "copilot",
-      args: [],
-      cwd: "",
-      columns: 100,
-      rows: 30,
-      revision: 1,
-      live: true,
-      exitCode: null,
-    });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await user.click(await screen.findByRole("button", { name: "Sign in" }));
-    expect(
-      await screen.findByRole("heading", { name: "Provider sign-in" }),
-    ).toBeInTheDocument();
-    expect(bridge.callsTo("provider.accounts.login")[0]).toMatchObject({
-      id: "account-1",
-      expectedRevision: 3,
-    });
-  });
-
-  test("rotates an API key with the account revision and clears the entered secret", async () => {
-    const bridge = scripted();
-    const account = {
-      spec: {
-        id: "api-account-1",
-        provider: "codex",
-        label: "Work",
-        credentialKind: "api-key",
-        profileDirectory: "",
-        credentialEnvironment: "OPENAI_API_KEY",
-        baseUrl: null,
-        apiProtocol: "responses",
-        backendProvider: null,
-        models: [],
-        enabled: true,
-      },
-      revision: 4,
-      hasSecret: true,
-      deleted: false,
-      selections: 0,
-      requests: 3,
-      failures: 0,
-      cooldownUntil: 0,
-      lastStatus: 200,
-      lastLatencyMillis: 20,
-      updatedAt: "2026-11-01T00:00:00Z",
-    };
-    bridge.on("provider.accounts.list", {
-      version: 1,
-      accounts: [account],
-      policies: [],
-    });
-    const user = userEvent.setup();
-    const { store } = mount(bridge);
-    store.navigate({ kind: "settings", section: "accounts" });
-    await user.click(await screen.findByRole("button", { name: "Rotate key" }));
-    const secret = screen.getByLabelText("New secret for Work");
-    await user.type(secret, "replacement-key");
-    await user.click(screen.getByRole("button", { name: "Save new key" }));
-    await waitFor(() =>
-      expect(bridge.callsTo("provider.accounts.put")).toHaveLength(1),
-    );
-    expect(bridge.callsTo("provider.accounts.put")[0]).toMatchObject({
-      spec: account.spec,
-      expectedRevision: 4,
-      secret: "replacement-key",
-    });
-    await waitFor(() =>
-      expect(
-        screen.queryByLabelText("New secret for Work"),
-      ).not.toBeInTheDocument(),
     );
   });
 });

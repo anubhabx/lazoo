@@ -70,7 +70,7 @@ impl Drop for SmokeAccountBinding {
 
 // Desktop mutations include a transport key. Account writes use their durable ID and
 // expected revision as the replay fence, so the key itself contains no stored payload.
-fn account_request(mut params: Value) -> Result<Value, RpcError> {
+pub(super) fn account_request(mut params: Value) -> Result<Value, RpcError> {
     if let Some(object) = params.as_object_mut()
         && let Some(key) = object.remove("idempotencyKey")
         && !key
@@ -296,6 +296,7 @@ impl App {
             .store
             .put_provider_account(&params.spec, params.expected_revision, protected.as_deref())
             .map_err(account_error)?;
+        self.describe_cache.invalidate(record.spec.id);
         self.publish_events()?;
         Ok(to_value(record))
     }
@@ -307,6 +308,7 @@ impl App {
             .store
             .remove_provider_account(params.id, params.expected_revision)
             .map_err(account_error)?;
+        self.describe_cache.invalidate(params.id);
         self.publish_events()?;
         Ok(to_value(record))
     }
@@ -371,6 +373,8 @@ impl App {
             ProviderKind::Antigravity | ProviderKind::GrokBuild => Vec::new(),
         };
         let environment = self.account_environment(&account)?;
+        // Signing in changes who this account is.
+        self.describe_cache.invalidate(account.spec.id);
         let params = TerminalOpenParams {
             executable: executable.to_string_lossy().into_owned(),
             args: args.clone(),
@@ -445,8 +449,10 @@ fn validate_managed_model(spec: &ProviderAccountSpec, model: Option<&str>) -> Re
 fn managed_account_observation(observation: &mut lazoo_protocol::ProviderObservation) {
     // Personal authentication is not evidence about the selected account. Retain actual
     // binary/transport failures; a compatible transport still needs an explicit routed smoke.
-    let authentication_only_failure = observation.degradation_reason.as_deref()
-        == Some("provider authentication is not ready")
+    let authentication_only_failure = observation
+        .degradation_reason
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with("provider authentication is not ready"))
         && ["native", "external"].iter().any(|channel| {
             matches!(
                 observation
@@ -775,7 +781,10 @@ mod tests {
             protocol: Some("app-server/v2".into()),
             capabilities: json!({"session":true}),
             authentication: json!({"native":"needs-login","external":"unknown"}),
-            degradation_reason: Some("provider authentication is not ready".into()),
+            degradation_reason: Some(
+                "provider authentication is not ready: sign in with the provider's own login."
+                    .into(),
+            ),
             checked_at: "fixture".into(),
         };
         managed_account_observation(&mut observation);

@@ -1,4 +1,5 @@
 mod client;
+mod dialog;
 mod events;
 mod terminal;
 mod voice;
@@ -220,6 +221,7 @@ pub fn run() {
             voice::voice_open_microphone_settings,
             workflows::workflows_load,
             workflows::workflows_save,
+            dialog::pick_folder,
         ])
         .setup(|app| {
             start_keeper();

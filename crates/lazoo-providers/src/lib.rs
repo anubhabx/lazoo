@@ -9,6 +9,7 @@ mod config;
 mod config_apply;
 mod contract;
 mod copilot;
+pub mod describe;
 mod discovery;
 pub mod extensions;
 mod grok;
@@ -57,7 +58,7 @@ pub use contract::{
 pub use copilot::{CopilotAdapter, CopilotSession};
 pub use discovery::{DiscoveryEnvironment, DiscoverySource, rank_candidates};
 pub use grok::{GrokAdapter, GrokSession};
-pub use interactive_session::NativeInteractiveSession;
+pub use interactive_session::{CLAUDE_PARENT_SESSION_ENVIRONMENT, NativeInteractiveSession};
 pub use native_resume::{prepare_native_resume_command, prepare_native_resume_terminal};
 pub use native_view::{NativeViewLaunchDescriptor, NativeViewLease};
 pub use opencode::{OpenCodeAdapter, OpenCodeSession};

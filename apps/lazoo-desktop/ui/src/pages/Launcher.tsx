@@ -131,6 +131,11 @@ export function LauncherPage() {
     ? (state.conversations?.conversations ?? []).slice(0, 6)
     : [];
   const ready = Boolean(text.trim()) && Boolean(selected?.startable);
+  // A blocked Start says this, which the recovery actions below already say.
+  const blockedReason =
+    selected && !selected.startable
+      ? (selected.blockingReason ?? "This lead cannot start right now.")
+      : null;
 
   return (
     <section className="launcher" aria-label="New work">
@@ -200,17 +205,19 @@ export function LauncherPage() {
         </div>
 
         <p className="launcher__truth" aria-live="polite">
-          {validation ? <span className="warn">{validation}</span> : null}
+          {validation && !(selected && validation === blockedReason) ? (
+            <span className="warn">{validation}</span>
+          ) : null}
           {state.composerError ? (
             <span className="warn">
               {state.composerError.code}: {state.composerError.message}
             </span>
           ) : null}
-          {selected && !validation && !state.composerError ? (
+          {selected &&
+          !state.composerError &&
+          (!selected.startable || !validation) ? (
             !selected.startable ? (
-              <span className="warn">
-                {selected.blockingReason ?? "This lead cannot start right now."}
-              </span>
+              <BlockedLead lead={selected} />
             ) : (
               <span>
                 <strong>{selected.name}</strong>
@@ -293,7 +300,11 @@ export function LauncherPage() {
                   <span className="member__state">
                     {lead.startable
                       ? readiness(lead.availability)
-                      : (lead.blockingReason ?? "blocked")}
+                      : lead.availability === "unverified"
+                        ? "Needs a check"
+                        : lead.availability === "offline"
+                          ? "Needs attention"
+                          : (lead.blockingReason ?? "blocked")}
                   </span>
                 </button>
               ))}
@@ -373,6 +384,81 @@ export function LauncherPage() {
         ) : null}
       </div>
     </section>
+  );
+}
+
+/** Why the chosen lead cannot start, with the one action that can clear it. */
+function BlockedLead({ lead }: { lead: LeadCandidate }) {
+  const store = useStore();
+  const reason = lead.blockingReason ?? "This lead cannot start right now.";
+  const harness = providerLabel(lead.provider);
+  const verify = `account.verify:${lead.provider}`;
+  const refresh = `roster.refresh:${lead.provider}`;
+
+  async function check() {
+    const result = (await store.mutate(
+      "provider.accounts.verify",
+      { provider: lead.provider, model: lead.model },
+      verify,
+    )) as { modelAnswered: boolean; routeVerified: boolean } | null;
+    if (result && !result.routeVerified)
+      store.toast(
+        result.modelAnswered
+          ? {
+              tone: "error",
+              title: `${harness} answered, but the check was not saved`,
+              detail:
+                "The account in use changed, or the result could not be saved. Check it again.",
+            }
+          : {
+              tone: "error",
+              title: `${harness} did not answer`,
+              detail:
+                "Check that it is signed in and that the model is available.",
+            },
+      );
+  }
+
+  if (lead.availability === "unverified")
+    return (
+      <span>
+        {harness} has not answered a prompt through Lazoo yet.{" "}
+        <Button
+          variant="ghost"
+          size="sm"
+          loading={store.isBusy(verify)}
+          onClick={() => void check()}
+        >
+          Check it now
+        </Button>{" "}
+        It sends one short prompt and uses a little quota.
+      </span>
+    );
+  return (
+    <span className="warn">
+      {reason}{" "}
+      {lead.availability === "offline" ? (
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            loading={store.isBusy(refresh)}
+            onClick={() => void store.mutate("roster.refresh", {}, refresh)}
+          >
+            Check again
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              store.navigate({ kind: "settings", section: "accounts" })
+            }
+          >
+            Open accounts
+          </Button>
+        </>
+      ) : null}
+    </span>
   );
 }
 

@@ -1,5 +1,21 @@
 # Backend handoff: four-provider UI starting point, 2026-10-29
 
+## Release 0.1.0 feedback, 2026-12-17
+
+`fix/release-0.1.1` fixes the installed release (Claude Code 2.1.351 reworded its trust dialog and
+every Claude employee timed out) and reworks the four surfaces the owner criticised: native folder
+picker, Accounts as one list with a guided sign-in or API key, model and effort selectors fed by
+`provider.describe`, and `skill.adopt` ("Bring all into library"). Contract:
+`docs/superpowers/specs/2026-12-17-release-feedback.md`; evidence and what is not verified:
+`docs/verification/2026-12-17-release-feedback.md`. The installed app now keeps
+`logs/lazood/lazood.log`; read it first when a session does not start.
+
+Left open by the 2026-12-18 review round: a skill or plugin change interrupted after its files
+moved but before the ledger recorded it stays pending, and a pending operation blocks every later
+skill and plugin change until someone inspects the journal. Nothing completes or rolls it back at
+the next start. Adoption makes this more likely to matter, because it touches folders Lazoo did not
+create. The journal and backups are kept, so nothing is lost; what is missing is the recovery step.
+
 ## Voice, skills and plugins, installer, 2026-11-04
 
 `feat/voice-mode` adds Lazoo Voice to the desktop (design and contract:

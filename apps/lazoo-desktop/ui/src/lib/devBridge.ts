@@ -13,7 +13,11 @@ import type { WorkflowDocument } from "./workflows/types";
 import type {
   AccountUsageBucket,
   AccountUsageResult,
+  ProviderAccountPolicy,
   ProviderAccountRecord,
+  ProviderAccountSpec,
+  ProviderDescription,
+  ProviderModel,
   UsageWindow,
   EventFrame,
   EventSummary,
@@ -165,6 +169,8 @@ export function createDevBridge(): Bridge {
     });
   }
 
+  const book = mockAccountBook();
+
   const handlers: Record<string, (params: Record<string, unknown>) => unknown> =
     {
       ...createExtensionHandlers(emit),
@@ -190,8 +196,8 @@ export function createDevBridge(): Bridge {
           name: String(params.name),
           provider: String(params.provider),
           role: String(params.role),
-          model: (params.model as string | null) ?? null,
-          reasoningEffort: (params.reasoningEffort as string | null) ?? null,
+          model: (params.model as string | null) || null,
+          reasoningEffort: (params.reasoningEffort as string | null) || null,
           defaultAuthority:
             params.authorityMode as LeadCandidate["defaultAuthority"],
         });
@@ -335,8 +341,51 @@ export function createDevBridge(): Bridge {
           id: lead.employeeId,
           name: lead.name,
           provider: lead.provider,
+          role: lead.role,
+          instructions: "",
+          model: lead.model,
+          reasoningEffort: lead.reasoningEffort,
+          nativeSettings: {},
+          authorityMode: lead.defaultAuthority,
+          checkoutPolicy: lead.checkoutPolicy,
+          activationPolicy: "manual",
+          idleTimeoutSeconds: 0,
           enabled: true,
+          configurationRevision: lead.configurationRevision,
+          createdAt: minutesAgo(60 * 24),
+          updatedAt: minutesAgo(60 * 24),
+          disabledAt: null,
         })),
+      "employee.update": (params) => {
+        const lead = leads.find((entry) => entry.employeeId === params.id);
+        if (!lead || params.expectedRevision !== lead.configurationRevision)
+          throw {
+            code: "LZ-REVISION-CONFLICT",
+            message: "The employee changed elsewhere. Reload and try again.",
+          };
+        // As the daemon does: a value that is not sent stays as it was, and an
+        // empty model or effort clears the override.
+        const cleared = (sent: unknown, kept: string | null) =>
+          sent === undefined || sent === null ? kept : (sent as string) || null;
+        Object.assign(lead, {
+          name: params.name ?? lead.name,
+          role: params.role ?? lead.role,
+          model: cleared(params.model, lead.model),
+          reasoningEffort: cleared(
+            params.reasoningEffort,
+            lead.reasoningEffort,
+          ),
+          defaultAuthority: params.authorityMode ?? lead.defaultAuthority,
+          checkoutPolicy: params.checkoutPolicy ?? lead.checkoutPolicy,
+          configurationRevision: lead.configurationRevision + 1,
+        });
+        emit("employee.updated");
+        return {
+          employee: { id: lead.employeeId, name: lead.name, enabled: true },
+          rosterRevision: leads.length,
+          eventSequence: sequence,
+        };
+      },
       "provider.list": () => [
         {
           provider: "codex",
@@ -369,25 +418,15 @@ export function createDevBridge(): Bridge {
           discoverySource: "path",
         },
       ],
-      "provider.accounts.list": () => ({
-        version: 1,
-        accounts: mockAccounts(),
-        policies: [
-          {
-            provider: "codex",
-            mode: "priority",
-            accountId: null,
-            revision: 4,
-            order: [ACCOUNT_WORK, ACCOUNT_SIDE],
-          },
-        ],
-      }),
+      "provider.accounts.list": () => book.list(),
       "provider.accounts.usage": (params) =>
         mockUsage(String(params.provider ?? "codex")),
-      "provider.accounts.put": () => ({ ok: true }),
-      "provider.accounts.remove": () => ({ ok: true }),
-      "provider.accounts.policy": () => ({ ok: true }),
-      "provider.accounts.preferences": () => ({ ok: true }),
+      "provider.accounts.put": (params) => book.put(params),
+      "provider.accounts.remove": (params) => book.remove(params),
+      "provider.accounts.policy": (params) => book.policy(params),
+      "provider.accounts.preferences": (params) => book.preferences(params),
+      "provider.accounts.login": (params) => book.login(params),
+      "provider.describe": (params) => book.describe(params),
       "provider.accounts.verify": () => ({
         modelAnswered: true,
         routeVerified: true,
@@ -504,6 +543,9 @@ export function createDevBridge(): Bridge {
     },
     async writeTerminal() {
       return undefined;
+    },
+    async pickFolder() {
+      return "C:\\workspace\\sample-repo";
     },
     voice: mockVoice(),
     workflows: mockWorkflows(leads[0]?.employeeId ?? null),
@@ -832,6 +874,292 @@ function mockAccount(
     reserveReason: null,
     windows: [],
     ...extra,
+  };
+}
+
+/**
+ * Accounts that change as the UI changes them, with the daemon's revision
+ * rules, so adding, signing in, routing and removing can all be clicked through.
+ */
+function mockAccountBook() {
+  const accounts = mockAccounts();
+  const policies: ProviderAccountPolicy[] = [
+    {
+      provider: "codex",
+      mode: "priority",
+      accountId: null,
+      revision: 4,
+      order: [ACCOUNT_WORK, ACCOUNT_SIDE],
+    },
+  ];
+  const secrets = new Map<string, string>();
+  // When a sign-in terminal was opened; the mock "finishes" it a few seconds on.
+  const loginAt = new Map<string, number>();
+  const stale = (what: string) => ({
+    code: "LZ-REVISION-CONFLICT",
+    message: `The ${what} changed elsewhere. Reload and try again.`,
+  });
+  const find = (id: unknown) =>
+    accounts.find((account) => account.spec.id === id);
+
+  return {
+    list: () => ({
+      version: 1,
+      accounts: structuredClone(accounts),
+      policies: structuredClone(policies),
+    }),
+    put(params: Record<string, unknown>) {
+      const spec = params.spec as ProviderAccountSpec;
+      const secret = params.secret as string | undefined;
+      const existing = find(spec.id);
+      // A stale update is refused before it can change the stored secret.
+      if (existing && params.expectedRevision !== existing.revision)
+        throw stale("account");
+      if (secret) secrets.set(spec.id, secret);
+      if (!existing) {
+        const record: ProviderAccountRecord = {
+          ...mockAccount(spec.id, spec.label, spec.credentialKind, {
+            revision: 1,
+            hasSecret: Boolean(secret),
+            selections: 0,
+            requests: 0,
+            failures: 0,
+            createdAt: new Date().toISOString(),
+            reserveEnforceable: false,
+            reserveReason: "No usage window has been reported yet.",
+          }),
+          spec: { ...spec },
+        };
+        accounts.push(record);
+        return structuredClone(record);
+      }
+      existing.spec = { ...spec };
+      existing.revision += 1;
+      existing.hasSecret = existing.hasSecret || Boolean(secret);
+      return structuredClone(existing);
+    },
+    remove(params: Record<string, unknown>) {
+      const account = find(params.id);
+      if (!account || params.expectedRevision !== account.revision)
+        throw stale("account");
+      account.deleted = true;
+      account.revision += 1;
+      // As the daemon does: routing policies are left as they were, so one
+      // pinned to this account stays pinned until the owner changes it.
+      return structuredClone(account);
+    },
+    policy(params: Record<string, unknown>) {
+      let policy = policies.find((entry) => entry.provider === params.provider);
+      if (!policy) {
+        policy = {
+          provider: String(params.provider),
+          mode: "inherited",
+          accountId: null,
+          revision: 0,
+          order: [],
+        };
+        policies.push(policy);
+      }
+      if (params.revision !== policy.revision) throw stale("account policy");
+      policy.mode = params.mode as ProviderAccountPolicy["mode"];
+      policy.accountId = (params.accountId as string | null) ?? null;
+      policy.order = (params.order as string[] | undefined) ?? [];
+      policy.revision += 1;
+      return structuredClone(policy);
+    },
+    preferences(params: Record<string, unknown>) {
+      const account = find(params.id);
+      if (!account || params.expectedRevision !== account.revision)
+        throw stale("account");
+      account.reservePercent = (params.reservePercent as number | null) ?? null;
+      account.revision += 1;
+      return structuredClone(account);
+    },
+    login(params: Record<string, unknown>) {
+      const account = find(params.id);
+      if (!account || params.expectedRevision !== account.revision)
+        throw stale("account");
+      loginAt.set(account.spec.id, Date.now());
+      return terminalRecord();
+    },
+    describe(params: Record<string, unknown>): ProviderDescription {
+      const provider = String(params.provider);
+      const account = params.accountId ? find(params.accountId) : undefined;
+      const description = mockDescription(provider);
+      if (!account) return description;
+      const key = account.spec.credentialKind === "api-key";
+      const signedIn = key
+        ? !(secrets.get(account.spec.id) ?? "").includes("bad")
+        : [ACCOUNT_WORK, ACCOUNT_SIDE].includes(account.spec.id) ||
+          Date.now() - (loginAt.get(account.spec.id) ?? Infinity) > 7000;
+      // A harness that cannot report identity still rejects a bad API key; a
+      // native login or an accepted key stays "unknown".
+      const reports =
+        description.identity.state !== "unknown" || (key && !signedIn);
+      const labelled = (account.spec.label || "account")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ".");
+      return {
+        ...description,
+        accountId: account.spec.id,
+        identity: !reports
+          ? description.identity
+          : {
+              state: signedIn
+                ? "signed-in"
+                : key
+                  ? "action-needed"
+                  : "signed-out",
+              method: key ? "api-key" : "subscription",
+              email: key || !signedIn ? null : `${labelled}@example.com`,
+              organization: null,
+              plan: key || !signedIn ? null : "Pro",
+              detail:
+                signedIn || !key
+                  ? null
+                  : "The provider rejected this key (401).",
+            },
+        models: signedIn || !reports ? description.models : [],
+        windows: account.windows,
+      };
+    },
+  };
+}
+
+const UNREPORTED = {
+  opencode: "OpenCode does not report who is signed in.",
+  "github-copilot": "GitHub Copilot does not report who is signed in.",
+} as Record<string, string>;
+
+function mockModel(
+  id: string,
+  name: string,
+  extra: Partial<ProviderModel> = {},
+): ProviderModel {
+  return {
+    id,
+    name,
+    description: null,
+    group: null,
+    efforts: [],
+    defaultEffort: null,
+    isDefault: false,
+    older: false,
+    ...extra,
+  };
+}
+
+function mockModels(provider: string): ProviderModel[] {
+  const all = ["low", "medium", "high", "xhigh"];
+  switch (provider) {
+    case "claude-code":
+      return [
+        mockModel("opus", "Opus 5.5", {
+          efforts: [...all, "max"],
+          defaultEffort: "high",
+        }),
+        mockModel("fable", "Fable 5.2", {
+          efforts: all.slice(0, 3),
+          defaultEffort: "medium",
+        }),
+        mockModel("sonnet", "Sonnet 5.5", {
+          efforts: all,
+          defaultEffort: "medium",
+          isDefault: true,
+        }),
+        mockModel("haiku", "Haiku 5.5"),
+        mockModel("claude-opus-4-1", "Opus 4.1", { older: true }),
+        mockModel("claude-sonnet-4-5", "Sonnet 4.5", { older: true }),
+      ];
+    case "codex":
+      return [
+        mockModel("gpt-6.3-astra", "GPT-6.3 Astra", {
+          efforts: all,
+          defaultEffort: "medium",
+          isDefault: true,
+        }),
+        mockModel("gpt-6.2-astra", "GPT-6.2 Astra", {
+          efforts: all,
+          defaultEffort: "medium",
+        }),
+        mockModel("gpt-6.2-sol", "GPT-6.2 Sol", {
+          efforts: all.slice(0, 3),
+          defaultEffort: "medium",
+        }),
+        mockModel("gpt-6.1-terra", "GPT-6.1 Terra", {
+          efforts: all.slice(0, 3),
+          defaultEffort: "medium",
+          older: true,
+        }),
+      ];
+    case "opencode":
+      return [
+        ["openai", "gpt-6.3-astra", "GPT-6.3 Astra"],
+        ["openai", "gpt-6.2-sol", "GPT-6.2 Sol"],
+        ["anthropic", "claude-opus-5-5", "Opus 5.5"],
+        ["anthropic", "claude-sonnet-5-5", "Sonnet 5.5"],
+        ["google", "gemini-4-hydrogen-pro", "Gemini 4 Hydrogen Pro"],
+        ["openrouter", "deepseek-v4", "DeepSeek V4"],
+      ].map(([group, id, name]) =>
+        mockModel(`${group}/${id}`, name!, { group: group! }),
+      );
+    case "antigravity":
+      return [
+        mockModel("gemini-4-hydrogen-pro", "Gemini 4 Hydrogen Pro", {
+          isDefault: true,
+        }),
+        mockModel("gemini-4-hydrogen-flash", "Gemini 4 Hydrogen Flash"),
+        mockModel("gemini-4-hydrogen-lite", "Gemini 4 Hydrogen Lite", {
+          older: true,
+        }),
+      ];
+    default:
+      return [];
+  }
+}
+
+/** The login already on this computer, as `provider.describe` would report it. */
+function mockDescription(provider: string): ProviderDescription {
+  const unreported = UNREPORTED[provider];
+  const plans: Record<string, string> = {
+    "claude-code": "Max",
+    codex: "Pro",
+    antigravity: "Google AI Pro",
+  };
+  const models = mockModels(provider);
+  return {
+    version: 1,
+    provider,
+    accountId: null,
+    observedAt: new Date().toISOString(),
+    identity: unreported
+      ? {
+          state: "unknown",
+          method: null,
+          email: null,
+          organization: null,
+          plan: null,
+          detail: unreported,
+        }
+      : {
+          state: "signed-in",
+          method: "subscription",
+          email: "you@example.com",
+          organization: null,
+          plan: plans[provider] ?? null,
+          detail: null,
+        },
+    models,
+    modelsDetail: models.length
+      ? null
+      : "GitHub Copilot did not list its models.",
+    windows:
+      provider === "codex"
+        ? [
+            mockWindow(null, "primary", 12, 300, 200),
+            mockWindow(null, "secondary", 31, 10080, 4 * 1440),
+          ]
+        : [],
   };
 }
 

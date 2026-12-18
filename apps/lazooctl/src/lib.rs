@@ -2,7 +2,7 @@ mod accounts;
 mod configuration;
 mod extensions;
 pub use accounts::AccountCommand;
-pub use extensions::{PluginCommand, SkillCommand};
+pub use extensions::{AdoptPlan, PluginCommand, SkillAdoptArgs, SkillCommand, adopt_plan};
 mod memory;
 mod memory_worker;
 mod terminal;
@@ -360,6 +360,16 @@ pub enum ProviderCommand {
     Preview,
     Probe {
         provider: String,
+    },
+    /// Who a login is and which models it offers, asked from the harness itself. Sends no
+    /// prompt. Omit --account-id for the login already on this computer.
+    Describe {
+        provider: String,
+        #[arg(long)]
+        account_id: Option<Uuid>,
+        /// Ask again instead of using an answer from the last ten minutes.
+        #[arg(long)]
+        refresh: bool,
     },
     Smoke {
         provider: String,
@@ -842,6 +852,9 @@ pub async fn execute_with(cli: &Cli, mut emit: impl FnMut(String)) -> Result<(),
         emit(render_result(&output, cli.json)?);
         return Ok(());
     }
+    if let Command::Skill(SkillCommand::Adopt(args)) = &cli.command {
+        return extensions::execute_adopt(args, cli.json, &installation, &mut emit).await;
+    }
     let (method, mut params, follows) = command_request(&cli.command);
     if let Command::Account(command) = &cli.command {
         accounts::supply_credential(command, &mut params)?;
@@ -944,48 +957,7 @@ pub fn command_request(command: &Command) -> (&'static str, Value, bool) {
             json!({"after": after, "limit": 1024}),
             true,
         ),
-        Command::Provider(ProviderCommand::List) => ("provider.list", json!({}), false),
-        Command::Provider(ProviderCommand::ConfigPreview { selection }) => {
-            let (method, params) = configuration::preview_request(selection);
-            (method, params, false)
-        }
-        Command::Provider(ProviderCommand::ConfigApply {
-            operation_id,
-            expected_revision,
-        }) => {
-            let (method, params) = configuration::apply_request(*operation_id, *expected_revision);
-            (method, params, false)
-        }
-        Command::Provider(ProviderCommand::ConfigRollback {
-            operation_id,
-            expected_revision,
-        }) => {
-            let (method, params) =
-                configuration::rollback_request(*operation_id, *expected_revision);
-            (method, params, false)
-        }
-        Command::Provider(ProviderCommand::ConfigShow { operation_id }) => {
-            let (method, params) = configuration::show_request(*operation_id);
-            (method, params, false)
-        }
-        Command::Provider(ProviderCommand::Config) => ("provider.config", json!({}), false),
-        Command::Provider(ProviderCommand::Preview) => {
-            ("provider.config.preview", json!({}), false)
-        }
-        Command::Provider(ProviderCommand::Probe { provider }) => {
-            ("provider.probe", json!({"provider": provider}), false)
-        }
-        Command::Provider(ProviderCommand::Smoke {
-            provider,
-            prompt,
-            model,
-        }) => {
-            let mut params = json!({"provider": provider, "prompt": prompt});
-            if let Some(model) = model {
-                params["model"] = json!(model);
-            }
-            ("provider.smoke", params, false)
-        }
+        Command::Provider(command) => provider_request(command),
         Command::Employee(command) => employee_request(command),
         Command::Roster(RosterCommand::Show) => ("roster.get", json!({}), false),
         Command::Roster(RosterCommand::Refresh { idempotency_key }) => (
@@ -1008,6 +980,60 @@ pub fn command_request(command: &Command) -> (&'static str, Value, bool) {
         Command::System(SystemCommand::Shutdown) => ("system.shutdown", json!({}), false),
         Command::System(SystemCommand::Resources) => ("system.resources", json!({}), false),
         Command::System(SystemCommand::Budget) => ("system.budget", json!({}), false),
+    }
+}
+
+fn provider_request(command: &ProviderCommand) -> (&'static str, Value, bool) {
+    match command {
+        ProviderCommand::List => ("provider.list", json!({}), false),
+        ProviderCommand::ConfigPreview { selection } => {
+            let (method, params) = configuration::preview_request(selection);
+            (method, params, false)
+        }
+        ProviderCommand::ConfigApply {
+            operation_id,
+            expected_revision,
+        } => {
+            let (method, params) = configuration::apply_request(*operation_id, *expected_revision);
+            (method, params, false)
+        }
+        ProviderCommand::ConfigRollback {
+            operation_id,
+            expected_revision,
+        } => {
+            let (method, params) =
+                configuration::rollback_request(*operation_id, *expected_revision);
+            (method, params, false)
+        }
+        ProviderCommand::ConfigShow { operation_id } => {
+            let (method, params) = configuration::show_request(*operation_id);
+            (method, params, false)
+        }
+        ProviderCommand::Config => ("provider.config", json!({}), false),
+        ProviderCommand::Preview => ("provider.config.preview", json!({}), false),
+        ProviderCommand::Probe { provider } => {
+            ("provider.probe", json!({"provider": provider}), false)
+        }
+        ProviderCommand::Describe {
+            provider,
+            account_id,
+            refresh,
+        } => (
+            "provider.describe",
+            json!({"provider": provider, "accountId": account_id, "refresh": refresh}),
+            false,
+        ),
+        ProviderCommand::Smoke {
+            provider,
+            prompt,
+            model,
+        } => {
+            let mut params = json!({"provider": provider, "prompt": prompt});
+            if let Some(model) = model {
+                params["model"] = json!(model);
+            }
+            ("provider.smoke", params, false)
+        }
     }
 }
 

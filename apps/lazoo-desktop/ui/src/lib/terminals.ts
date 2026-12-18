@@ -8,6 +8,7 @@ import { Terminal } from "@xterm/xterm";
 
 import type { Bridge, TerminalStreamHandle } from "./bridge";
 import { asFailure } from "./bridge";
+import { isTransient } from "./store";
 import type {
   RpcFailure,
   SessionTerminalOpenResult,
@@ -356,8 +357,7 @@ export class TerminalManager {
     } catch (error) {
       const failure = asFailure(error);
       entry.error = failure;
-      if (failure.code !== "LZ-DESKTOP-DAEMON-OFFLINE")
-        this.forgetKey(operation);
+      if (!isTransient(failure)) this.forgetKey(operation);
     } finally {
       entry.opening = false;
       this.bump();

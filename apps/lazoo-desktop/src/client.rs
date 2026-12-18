@@ -66,7 +66,12 @@ pub enum DesktopClientError {
 impl From<&DesktopClientError> for DesktopFailure {
     fn from(error: &DesktopClientError) -> Self {
         match error {
-            DesktopClientError::Timeout | DesktopClientError::Ipc(IpcError::Io(_)) => Self::new(
+            // Connected but slow is not offline: saying so sent people to restart a healthy daemon.
+            DesktopClientError::Timeout => Self::new(
+                "LZ-DESKTOP-TIMEOUT",
+                "Lazoo's local service is running but took too long to answer. Try again in a moment.",
+            ),
+            DesktopClientError::Ipc(IpcError::Io(_)) => Self::new(
                 "LZ-DESKTOP-DAEMON-OFFLINE",
                 "Lazoo cannot reach its local service. It starts with the app; if this persists, run lazoo-keeper and retry.",
             ),
@@ -132,7 +137,8 @@ impl Kind {
 /// raw terminal open, provider config apply, memory maintenance and agent-only tools,
 /// stays unreachable from the frontend.
 pub const ALLOWED: &[(&str, Kind)] = &[
-    ("skill.list", Kind::Read),
+    // Reads and hashes every skill on disk, which outlasts the read deadline on a cold cache.
+    ("skill.list", Kind::Mutation),
     ("skill.source.preview", Kind::Mutation),
     ("skill.install", Kind::Mutation),
     ("skill.expose", Kind::Mutation),
@@ -140,6 +146,7 @@ pub const ALLOWED: &[(&str, Kind)] = &[
     ("skill.update.preview", Kind::Mutation),
     ("skill.update", Kind::Mutation),
     ("skill.remove", Kind::Mutation),
+    ("skill.adopt", Kind::Mutation),
     ("plugin.list", Kind::Mutation),
     ("plugin.marketplace.list", Kind::Mutation),
     ("plugin.preview", Kind::Mutation),
@@ -224,6 +231,8 @@ pub const ALLOWED: &[(&str, Kind)] = &[
     ("provider.accounts.preferences", Kind::Mutation),
     ("provider.accounts.login", Kind::Mutation),
     ("provider.accounts.verify", Kind::Mutation),
+    // Starts the harness itself: a cold one needs longer than the read deadline.
+    ("provider.describe", Kind::Mutation),
 ];
 
 #[must_use]
@@ -409,8 +418,8 @@ mod tests {
             .iter()
             .filter(|(_, kind)| *kind == Kind::Read)
             .count();
-        assert_eq!(reads, 45);
-        assert_eq!(ALLOWED.len() - reads, 47);
+        assert_eq!(reads, 44);
+        assert_eq!(ALLOWED.len() - reads, 50);
     }
 
     #[test]
@@ -529,7 +538,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stalled_exchange_times_out_as_daemon_offline() {
+    async fn a_slow_answer_is_a_timeout_and_only_a_failed_connection_is_offline() {
         let stalled = pending::<Result<(), DesktopClientError>>();
 
         let error = with_deadline(Duration::from_millis(10), stalled)
@@ -537,7 +546,11 @@ mod tests {
             .expect_err("stalled exchange must time out");
         let public = DesktopFailure::from(&error);
 
-        assert_eq!(public.code, "LZ-DESKTOP-DAEMON-OFFLINE");
-        assert!(public.message.contains("retry"));
+        assert_eq!(public.code, "LZ-DESKTOP-TIMEOUT");
+        let refused = DesktopFailure::from(&DesktopClientError::Ipc(lazoo_ipc::IpcError::Io(
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        )));
+        assert_eq!(refused.code, "LZ-DESKTOP-DAEMON-OFFLINE");
+        assert!(refused.message.contains("retry"));
     }
 }

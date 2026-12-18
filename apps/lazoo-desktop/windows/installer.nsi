@@ -1,6 +1,7 @@
 ; Vendored from tauri-apps/tauri tag tauri-cli-v2.11.5, crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi.
-; Lazoo change (one line, search "Lazoo:"): per-user installs go to %LOCALAPPDATA%\Programs\Lazoo, because
-; %LOCALAPPDATA%\Lazoo is the data root (crates/lazoo-runtime/src/data_root.rs) and must never hold program files.
+; Lazoo changes (search "Lazoo:"): per-user installs go to %LOCALAPPDATA%\Programs\Lazoo, because
+; %LOCALAPPDATA%\Lazoo is the data root (crates/lazoo-runtime/src/data_root.rs) and must never hold program files;
+; and a remembered install folder under %TEMP% is ignored, because Windows cleans that folder up.
 ; Keep this file on the same tag as the pinned CLI in scripts/build-installer.ps1.
 
 Unicode true
@@ -902,8 +903,13 @@ SectionEnd
 
 Function RestorePreviousInstallLocation
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-  StrCmp $4 "" +2 0
+  ; Lazoo: 0.1.0 could remember the installer check's scratch folder and install there.
+  StrLen $5 "$TEMP\"
+  StrCpy $5 $4 $5
+  ${If} $4 != ""
+  ${AndIf} $5 != "$TEMP\"
     StrCpy $INSTDIR $4
+  ${EndIf}
 FunctionEnd
 
 Function Skip

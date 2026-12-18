@@ -241,6 +241,8 @@ export class Store {
   private history: Route[] = [{ kind: "launcher" }];
   private historyIndex = 0;
   private pendingKeys = readStorage<Record<string, string>>(PENDING_KEY, {});
+  /** What each pending key was issued for; kept in memory, never stored. */
+  private payloads = new Map<string, string>();
 
   constructor(
     private readonly bridge: Bridge,
@@ -566,7 +568,10 @@ export class Store {
           connectionError: failure,
           bridgeMissing: true,
         });
-      } else if (failure.code === "LZ-DESKTOP-DAEMON-OFFLINE") {
+      } else if (
+        failure.code === "LZ-DESKTOP-DAEMON-OFFLINE" ||
+        failure.code === "LZ-DESKTOP-TIMEOUT"
+      ) {
         this.set({ connection: "uncertain", connectionError: failure });
       }
     }
@@ -747,10 +752,22 @@ export class Store {
 
   // ---- idempotency ----------------------------------------------------
 
-  /** One key per logical operation, kept until its outcome is known. */
-  private keyFor(operation: string): string {
+  /**
+   * One key per logical operation, kept until its outcome is known. When the
+   * payload is given and has changed since the key was issued, the earlier
+   * request may have committed something else, so a new key is issued instead
+   * of replaying the old reply. (After a restart the payload is not known, and
+   * the stored key is reused as before.)
+   */
+  private keyFor(operation: string, payload?: string): string {
     const existing = this.pendingKeys[operation];
-    if (existing) return existing;
+    const seen = this.payloads.get(operation);
+    if (payload !== undefined) this.payloads.set(operation, payload);
+    if (
+      existing &&
+      (payload === undefined || seen === undefined || seen === payload)
+    )
+      return existing;
     const key = newKey();
     this.pendingKeys = { ...this.pendingKeys, [operation]: key };
     writeStorage(PENDING_KEY, this.pendingKeys);
@@ -758,6 +775,7 @@ export class Store {
   }
 
   private settle(operation: string) {
+    this.payloads.delete(operation);
     if (!(operation in this.pendingKeys)) return;
     const { [operation]: _settled, ...rest } = this.pendingKeys;
     this.pendingKeys = rest;
@@ -961,24 +979,31 @@ export class Store {
     method: string,
     params: Record<string, unknown>,
     operation: string,
+    /** Shows the failure where it happened, instead of a toast. */
+    onFailure?: (failure: RpcFailure) => void,
   ) {
     if (this.isBusy(operation)) return null;
     this.setBusy(operation, true);
     try {
       const result = await this.bridge.call<unknown>(method, {
         ...params,
-        idempotencyKey: this.keyFor(operation),
+        idempotencyKey: this.keyFor(
+          operation,
+          hashText(JSON.stringify([method, params])),
+        ),
       });
       this.settle(operation);
       return result;
     } catch (error) {
       const failure = asFailure(error);
       if (!isTransient(failure)) this.settle(operation);
-      this.toast({
-        tone: "error",
-        title: failure.code,
-        detail: failure.message,
-      });
+      if (onFailure) onFailure(failure);
+      else
+        this.toast({
+          tone: "error",
+          title: failure.code,
+          detail: failure.message,
+        });
       return null;
     } finally {
       this.setBusy(operation, false);
@@ -992,6 +1017,7 @@ export class Store {
 export function isTransient(failure: RpcFailure): boolean {
   return (
     failure.code === "LZ-DESKTOP-DAEMON-OFFLINE" ||
+    failure.code === "LZ-DESKTOP-TIMEOUT" ||
     failure.code === "LZ-DESKTOP-IPC" ||
     failure.code === "LZ-DESKTOP-INVALID-RESPONSE" ||
     failure.code === "LZ-IPC"
