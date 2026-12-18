@@ -1691,8 +1691,8 @@ fn skill_adopt_needs_all_or_names_and_keeps_the_newest_copy_unless_told_otherwis
     assert_eq!(
         plan.items,
         [
-            json!({"name":"alpha","path":r"C:\h\.agents\skills\alpha","checksum":"x"}),
-            json!({"name":"beta","path":r"C:\h\.claude\skills\beta","checksum":"z"}),
+            json!({"name":"alpha","path":r"C:\h\.agents\skills\alpha","checksum":"x","seen":["x"]}),
+            json!({"name":"beta","path":r"C:\h\.claude\skills\beta","checksum":"z","seen":["y","z"]}),
         ]
     );
     assert_eq!(plan.report["adopt"][1]["differs"], true);
@@ -1709,8 +1709,33 @@ fn skill_adopt_needs_all_or_names_and_keeps_the_newest_copy_unless_told_otherwis
     .unwrap();
     assert_eq!(
         kept.items,
-        [json!({"name":"beta","path":r"C:\h\.agents\skills\beta","checksum":"y"})]
+        [json!({"name":"beta","path":r"C:\h\.agents\skills\beta","checksum":"y","seen":["y","z"]})]
     );
+    let twice = adopt_plan(
+        &list,
+        &adopt_args(&[
+            "--name",
+            "beta",
+            "--keep",
+            r"beta=c:/h/.agents/skills/beta",
+            "--keep",
+            "beta=C:/elsewhere",
+        ]),
+    )
+    .unwrap_err();
+    assert!(twice.contains("more than once"), "{twice}");
+    // A copy that differs from the library's is not adoptable: skipped with --all, refused by name.
+    let conflict = json!({"revision": 4, "inventory": [
+        listed("alpha", r"C:\h\.agents\skills\alpha", "x", "2026-01-02T00:00:00Z"),
+        {"name":"taken","path":"C:/t","canonicalPath":"C:/t","checksum":"t","adoptable":false,
+         "managed":false,"origin":"personal","kind":"real-dir",
+         "problems":["a different version of this skill is already in the library"]},
+    ]});
+    let plan = adopt_plan(&conflict, &adopt_args(&["--all"])).unwrap();
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(plan.report["skipped"][0]["name"], "taken");
+    let named = adopt_plan(&conflict, &adopt_args(&["--name", "taken"])).unwrap_err();
+    assert!(named.contains("already in the library"), "{named}");
 
     let refused = adopt_plan(&list, &adopt_args(&["--name", "gamma"])).unwrap_err();
     assert!(refused.contains("gamma cannot be adopted") && refused.contains("symlink"));

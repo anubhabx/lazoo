@@ -588,6 +588,7 @@ async fn real_world(home: &Path, scratch: &Path) {
 /// The items `lazooctl skill adopt --all` builds: the most recently changed copy of each name.
 fn adopt_items(list: &Value) -> Vec<Value> {
     let mut best: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for entry in list["inventory"].as_array().unwrap() {
         if entry["adoptable"] != true {
             continue;
@@ -598,12 +599,17 @@ fn adopt_items(list: &Value) -> Vec<Value> {
             entry["canonicalPath"].as_str().unwrap().to_owned(),
             entry["checksum"].as_str().unwrap().to_owned(),
         );
+        seen.entry(name.clone())
+            .or_default()
+            .insert(candidate.2.clone());
         if best.get(&name).is_none_or(|old| candidate > *old) {
             best.insert(name, candidate);
         }
     }
     best.into_iter()
-        .map(|(name, (_, path, checksum))| json!({"name":name,"path":path,"checksum":checksum}))
+        .map(|(name, (_, path, checksum))| {
+            json!({"seen":seen[&name],"name":name,"path":path,"checksum":checksum})
+        })
         .collect()
 }
 
@@ -652,6 +658,21 @@ async fn inventory_marks_what_can_be_adopted_where_it_came_from_and_real_duplica
             })
             .collect()
     };
+    // `all` passes on an empty list, so each fixture has to be listed first.
+    for name in [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "builtin",
+        "synced-one",
+        "inner",
+        "outside",
+        "linked",
+    ] {
+        assert!(!flags(name).is_empty(), "{name} is listed");
+    }
     for name in ["alpha", "beta", "gamma", "delta", "epsilon"] {
         assert!(
             flags(name)
@@ -1092,6 +1113,88 @@ async fn adopted_skills_expose_unexpose_update_and_remove_like_any_other() {
     .await;
     assert_eq!(removed["outcome"]["status"], "applied", "{removed}");
     assert!(!agents.join("alpha").exists() && !library.exists());
+}
+
+#[tokio::test]
+async fn adoption_refuses_a_differing_copy_the_caller_did_not_list() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, home) = test_app(&temp);
+    real_world(&home, &temp.path().join("scratch")).await;
+    let list = rpc(&app, "skill.list", json!({})).await;
+    // Epsilon has two different copies: the one to be set aside has to be named as seen.
+    let mut unseen = adopt_items(&list)
+        .into_iter()
+        .find(|item| item["name"] == "epsilon")
+        .unwrap();
+    unseen["seen"] = json!([]);
+    let before = snapshot(&home);
+    rpc_error(
+        &app,
+        "skill.adopt",
+        json!({"items":[unseen],"expectedRevision":list["revision"]}),
+        "LZ-EXTENSION-DRIFT",
+    )
+    .await;
+    assert_eq!(snapshot(&home), before);
+}
+
+#[tokio::test]
+async fn adoption_repoints_a_chain_of_junctions_from_the_outside_in() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, home) = test_app(&temp);
+    // `.agents` sorts before `.claude`, which leads through it to the real folder.
+    let real = plain(&home.join(".codex/skills"), "chain", "body");
+    let middle = home.join(".agents/skills/chain");
+    let outer = home.join(".claude/skills/chain");
+    link(&middle, &real).await;
+    // Lazoo's own guarded helper refuses to link to a link; harness folders hold such chains anyway.
+    std::fs::create_dir_all(outer.parent().unwrap()).unwrap();
+    lazoo_runtime::create_junction(&outer, &middle).unwrap();
+    let list = rpc(&app, "skill.list", json!({})).await;
+    let adopted = rpc(
+        &app,
+        "skill.adopt",
+        json!({"items":adopt_items(&list),"expectedRevision":1}),
+    )
+    .await;
+    assert_eq!(adopted["outcome"]["status"], "applied", "{adopted}");
+    let library = temp.path().join("data/extensions/library/chain");
+    for place in [&real, &middle, &outer] {
+        assert_eq!(
+            std::fs::read_link(place).unwrap(),
+            library,
+            "{}",
+            place.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_shared_link_that_has_gone_no_longer_stands_in_for_a_harness() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, home) = test_app(&temp);
+    let agents = home.join(".agents/skills");
+    plain(&agents, "alpha", "first");
+    let list = rpc(&app, "skill.list", json!({})).await;
+    rpc(
+        &app,
+        "skill.adopt",
+        json!({"items":adopt_items(&list),"expectedRevision":1}),
+    )
+    .await;
+    // Codex reads `.agents/skills`, so a link there is all it needs, while the link exists.
+    std::fs::remove_dir(agents.join("alpha")).unwrap();
+    let exposed = rpc(
+        &app,
+        "skill.expose",
+        json!({"name":"alpha","providers":["codex"],"mode":"link","expectedRevision":2}),
+    )
+    .await;
+    assert_eq!(exposed["outcome"]["status"], "applied", "{exposed}");
+    assert!(is_junction_to(
+        &home.join(".codex/skills/alpha"),
+        &temp.path().join("data/extensions/library/alpha")
+    ));
 }
 
 #[tokio::test]

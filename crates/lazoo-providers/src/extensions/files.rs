@@ -402,8 +402,13 @@ impl SkillTransaction {
         }
         if let Some(tree) = tree {
             let staged = path.with_file_name(format!(".lazoo-stage-{}", uuid::Uuid::new_v4()));
-            write_tree(&staged, tree)?;
-            fs::rename(&staged, path)?;
+            // The journal names only `path`, so a rollback would never find a half-written stage.
+            if let Err(error) =
+                write_tree(&staged, tree).and_then(|()| Ok(fs::rename(&staged, path)?))
+            {
+                let _ = fs::remove_dir_all(&staged);
+                return Err(error);
+            }
             if tree_checksum(&read_tree(path)?) != tree_checksum(tree) {
                 return Err(ExtensionError::Drift("copy read-back mismatch".into()));
             }
@@ -509,6 +514,25 @@ mod tests {
                     .starts_with(".lazoo-extension-backup-")
             })
             .count()
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_leaves_no_staging_folder_behind() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("root/library");
+        fs::create_dir_all(&library).unwrap();
+        let mut transaction = SkillTransaction::new(temp.path().join("journal.json")).unwrap();
+        let tree: FileTree = [(PathBuf::from("../outside"), b"x".to_vec())]
+            .into_iter()
+            .collect();
+        assert!(
+            transaction
+                .replace(&library.join("alpha"), None, Some(&tree), None, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(&library).unwrap().count(), 0);
+        transaction.rollback().unwrap();
     }
 
     #[tokio::test]

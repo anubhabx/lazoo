@@ -77,7 +77,10 @@ impl Scan<'_> {
             modified: complete
                 .then(|| latest_modified(canonical))
                 .flatten()
-                .map(|time| DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true)),
+                // Fixed width, so that text order is time order; two copies saved in one second differ.
+                .map(|time| {
+                    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
+                }),
         };
         self.folders.insert(canonical.to_path_buf(), folder.clone());
         Ok(folder)

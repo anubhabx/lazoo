@@ -100,17 +100,19 @@ try {
         # -Verify must leave the owner's machine as it found it.
         $rememberedKey = 'HKCU:\Software\Anubhab Debnath\Lazoo'
         $remembered = (Get-ItemProperty $rememberedKey -ErrorAction SilentlyContinue).'(default)'
-        $checks = [ordered]@{}
-        $checks.installExit = Invoke-Exit $installer.FullName @('/S', "/D=$installDir")
-        foreach ($exe in @('lazoo-desktop.exe') + ($sidecars | ForEach-Object { "$_.exe" })) {
-            $checks[$exe] = Test-Path (Join-Path $installDir $exe)
-        }
-        # Proves the static-CRT binary loads on its own; --help never contacts or starts the daemon.
-        $checks.lazooctlHelp = (& (Join-Path $installDir 'lazooctl.exe') --help 2>&1 | Out-String).Contains('Usage')
-
         $previousRoot = $env:LAZOO_DATA_ROOT
-        $env:LAZOO_DATA_ROOT = $verifyRoot
+        $checks = [ordered]@{}
+        # The installer overwrites the remembered folder at once, so everything after it is
+        # inside the scope that puts it back.
         try {
+            $checks.installExit = Invoke-Exit $installer.FullName @('/S', "/D=$installDir")
+            foreach ($exe in @('lazoo-desktop.exe') + ($sidecars | ForEach-Object { "$_.exe" })) {
+                $checks[$exe] = Test-Path (Join-Path $installDir $exe)
+            }
+            # Proves the static-CRT binary loads on its own; --help never contacts or starts the daemon.
+            $checks.lazooctlHelp = (& (Join-Path $installDir 'lazooctl.exe') --help 2>&1 | Out-String).Contains('Usage')
+
+            $env:LAZOO_DATA_ROOT = $verifyRoot
             # The installed app starts its own keeper, which starts the daemon, all from $installDir.
             $app = Start-Process (Join-Path $installDir 'lazoo-desktop.exe') -PassThru
             $deadline = (Get-Date).AddSeconds(40)

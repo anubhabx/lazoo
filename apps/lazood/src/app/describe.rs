@@ -43,7 +43,8 @@ use super::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(20);
-const RATE_LIMIT_DEADLINE: Duration = Duration::from_secs(8);
+/// What an optional extra query may take, so that a slow one cannot cost the answer it adds to.
+const OPTIONAL_DEADLINE: Duration = Duration::from_secs(8);
 const KEY_CHECK_DEADLINE: Duration = Duration::from_secs(10);
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_KEY_RESPONSE: usize = 2 * 1024 * 1024;
@@ -343,6 +344,7 @@ async fn describe_codex(
     cwd: &Path,
     environment: &LaunchEnvironment,
 ) -> Result<Described, Failure> {
+    let started = Instant::now();
     let command = environment.apply_to_job(JobCommand::new(executable, cwd).args([
         "app-server",
         "--listen",
@@ -361,9 +363,11 @@ async fn describe_codex(
         .call("account/read", Some(json!({"refreshToken":false})))
         .await?;
     let models = talk.call("model/list", Some(json!({}))).await?;
-    // Rate limits are a network call and optional: do not let a slow one lose the rest.
+    // Rate limits are a network call and optional: a slow one gets only what the overall
+    // deadline has left, less a second to hand back what is already known.
+    let left = DEADLINE.saturating_sub(started.elapsed() + Duration::from_secs(1));
     let limits = timeout(
-        RATE_LIMIT_DEADLINE,
+        OPTIONAL_DEADLINE.min(left),
         talk.call("account/rateLimits/read", None),
     )
     .await
@@ -439,11 +443,17 @@ async fn describe_antigravity(
             .arg("models")
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
     );
-    let (usage, models) = tokio::join!(capture(&usage), capture(&models));
+    // The model list is optional: a stalled `agy models` must not cost the usage answer, which
+    // can be the instruction to verify the account.
+    let (usage, models) = tokio::join!(
+        capture(&usage),
+        timeout(OPTIONAL_DEADLINE, capture(&models))
+    );
     // An ERROR status comes with a failing exit and is an answer, not a failed command.
     let usage: Value = serde_json::from_slice(&usage?.stdout).map_err(|_| Failure::Failed)?;
     let models = models
         .ok()
+        .and_then(Result::ok)
         .filter(|output| output.success)
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
     Ok(describe::antigravity(&usage, models.as_deref()))

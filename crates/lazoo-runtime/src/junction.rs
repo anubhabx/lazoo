@@ -20,16 +20,21 @@ const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 const MAX_REPARSE_BYTES: usize = 16 * 1024;
 
-/// Creates `link` as a junction to the existing directory `target`. `link` must not exist; on
-/// any failure nothing is left behind.
+/// Creates `link` as a junction to the existing directory `target`. `link` must not exist. On
+/// failure nothing is left behind, or the error names the empty folder that could not be removed.
 pub fn create_junction(link: &Path, target: &Path) -> io::Result<()> {
     let buffer = reparse_buffer(target)?;
     fs::create_dir(link)?;
-    let result = set_reparse_point(link, &buffer);
-    if result.is_err() {
-        let _ = fs::remove_dir(link);
-    }
-    result
+    set_reparse_point(link, &buffer).map_err(|error| match fs::remove_dir(link) {
+        Ok(()) => error,
+        Err(cleanup) => io::Error::new(
+            error.kind(),
+            format!(
+                "{error}; an empty folder was left at {}: {cleanup}",
+                link.display()
+            ),
+        ),
+    })
 }
 
 fn reparse_buffer(target: &Path) -> io::Result<Vec<u8>> {

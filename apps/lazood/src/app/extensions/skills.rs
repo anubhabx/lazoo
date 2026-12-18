@@ -7,8 +7,8 @@ use lazoo_providers::{
     ProviderKind,
     extensions::{
         ExposureMode, ExtensionError, FileTree, LibrarySkill, SkillExposure, SkillInfo,
-        SkillLibrary, SkillSource, SkillTransaction, check_ancestors, protect_dir, read_tree,
-        stage_source, tree_checksum, verify_exposure,
+        SkillLibrary, SkillSource, SkillTransaction, check_ancestors, is_link, protect_dir,
+        read_tree, stage_source, tree_checksum, verify_exposure,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,18 @@ pub(super) struct PreparedSkillMutation {
     pub trees: Vec<(PathBuf, Option<String>, Option<FileTree>)>,
     pub preview_id: Option<Uuid>,
     pub replaces: BTreeMap<PathBuf, Replaced>,
+}
+
+/// Whether a recorded link or copy is still on disk in its own form: a record of one that has
+/// gone shows a harness nothing. A copy's bytes are checked when it is replaced, and an update
+/// has already recorded the new hash by the time this is asked.
+fn shows(exposure: &SkillExposure) -> bool {
+    match exposure.mode {
+        ExposureMode::Link => verify_exposure(exposure).is_ok(),
+        ExposureMode::Copy => {
+            fs::symlink_metadata(&exposure.path).is_ok_and(|meta| !is_link(&meta))
+        }
+    }
 }
 
 impl App {
@@ -408,6 +420,7 @@ impl App {
                         && e.path
                             .parent()
                             .is_some_and(|root| home.skill_roots.iter().any(|r| r == root))
+                        && shows(e)
                 }) {
                     continue;
                 }

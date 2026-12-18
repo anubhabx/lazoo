@@ -39,6 +39,9 @@ struct AdoptItem {
     name: String,
     path: PathBuf,
     checksum: String,
+    /// Checksums of the copies the caller listed. Content outside them was never agreed to.
+    #[serde(default)]
+    seen: Vec<String>,
 }
 
 /// An adoptable inventory entry, as far as adoption needs it.
@@ -111,9 +114,14 @@ impl App {
             let kept =
                 fs::canonicalize(&item.path).map_err(|_| drift("the skill folder is missing"))?;
             let copies: Vec<&Seen> = adoptable.iter().filter(|e| e.name == item.name).collect();
+            let agreed = |sum: &str| sum == item.checksum || item.seen.iter().any(|s| s == sum);
             if !copies.iter().any(|e| {
                 e.canonical_path == kept && e.checksum.as_deref() == Some(item.checksum.as_str())
-            }) {
+            }) || !copies
+                .iter()
+                .filter_map(|e| e.checksum.as_deref())
+                .all(agreed)
+            {
                 return Err(drift(CHANGED));
             }
             self.adopt_content(item, &kept, &copies, &before, &mut plan)?;
@@ -189,9 +197,16 @@ impl App {
         homes: &[HarnessHome],
         plan: &mut Plan,
     ) -> Result<(), RpcError> {
-        // Links first: a link is repointed while the folder it leads to is still in place.
+        // Links first, and a link that leads through another link before that one: each is
+        // repointed while everything it leads to is still in place.
         let mut places = copies.to_vec();
-        places.sort_by_key(|e| (e.kind == "real-dir", e.path.clone()));
+        places.sort_by_cached_key(|e| {
+            (
+                e.kind == "real-dir",
+                std::cmp::Reverse(link_hops(&e.path)),
+                e.path.clone(),
+            )
+        });
         places.dedup_by(|a, b| a.path == b.path);
         for place in places {
             let root = place
@@ -229,6 +244,35 @@ impl App {
     }
 }
 
+/// How many links lead from `path` to a real folder.
+fn link_hops(path: &Path) -> usize {
+    let mut at = path.to_path_buf();
+    let mut hops = 0;
+    while hops < 32
+        && let Ok(next) = fs::read_link(&at)
+    {
+        // A relative target is relative to the folder holding the link.
+        at = at.parent().map_or_else(|| next.clone(), |p| p.join(&next));
+        hops += 1;
+    }
+    hops
+}
+
+/// A tree holds files only, so an empty folder inside an original exists nowhere else.
+fn has_empty_dir(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else {
+        return true;
+    };
+    let mut empty = true;
+    for entry in entries.flatten() {
+        empty = false;
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && has_empty_dir(&entry.path()) {
+            return true;
+        }
+    }
+    empty
+}
+
 /// An original that can go, and for a folder the library copy and hash that prove it.
 pub(super) struct Redundant {
     backup: PathBuf,
@@ -236,7 +280,8 @@ pub(super) struct Redundant {
 }
 
 /// Splits the originals an adoption moved aside: links and folders whose content is now in the
-/// library are redundant; the rest are listed for the owner.
+/// library are redundant; the rest, and any folder with an empty folder inside, are listed for
+/// the owner.
 pub(super) fn classify_backups(
     changes: &[FileChange],
     after: &SkillLibrary,
@@ -256,6 +301,7 @@ pub(super) fn classify_backups(
             .exposures
             .iter()
             .find(|e| e.path == change.path && &e.checksum == before)
+            && !has_empty_dir(&change.backup)
         {
             redundant.push(Redundant {
                 backup: change.backup.clone(),
@@ -318,5 +364,17 @@ mod tests {
         discard_backups(&[redundant(&first, edited), redundant(&second, intact)]);
         assert!(first.join("SKILL.md").is_file());
         assert!(!second.exists());
+    }
+
+    #[test]
+    fn an_empty_folder_inside_an_original_is_noticed() {
+        let temp = tempfile::tempdir().unwrap();
+        let skill = temp.path().join("skill");
+        fs::create_dir_all(skill.join("docs")).unwrap();
+        fs::write(skill.join("SKILL.md"), "x").unwrap();
+        fs::write(skill.join("docs/a.md"), "x").unwrap();
+        assert!(!has_empty_dir(&skill));
+        fs::create_dir(skill.join("docs/cache")).unwrap();
+        assert!(has_empty_dir(&skill));
     }
 }

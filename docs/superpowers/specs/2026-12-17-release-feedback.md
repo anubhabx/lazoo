@@ -41,13 +41,14 @@ the owner's machine:
 Rules: the account's own launch environment and profile directory are used; every child is bounded
 (20 s, 4 MiB) and lives in a Job Object; results are cached in memory per (provider, accountId),
 10 minutes, and `refresh` bypasses the cache; concurrent calls for one key share one query. Emails
-and plans are returned to the owner only: never logged, stored or added to events. A failed query
+and plans are returned to the owner only: the daemon never logs or stores them or adds them to
+events (the desktop names a signed-in account after its email, which is stored as that label). A failed query
 is a result with `state: "unknown"` and a fixed `detail`, not an RPC error.
 
 ## 2. `skill.adopt` (mutation) and the inventory
 
 ```typescript
-{ items: Array<{ name: string, path: string, checksum: string }>, expectedRevision: number }
+{ items: Array<{ name: string, path: string, checksum: string, seen: string[] }>, expectedRevision: number }
 // -> SkillMutationResult (same as skill.install), outcome.method "skill.adopt"
 ```
 
@@ -56,11 +57,12 @@ copy that content into Lazoo's library; replace every other real copy of that na
 skill root, and the kept one, with a junction to the library; repoint junctions that led to one of
 them. Every place that showed the skill still shows it, so no harness loses or gains a skill.
 Content that differs from the kept copy is moved to the operation's private backup folder and
-reported in the outcome, never deleted. 1 to 256 items; drift in any checksum refuses the whole
-call before the first change.
+reported in the outcome, never deleted. `seen` is the checksum of every copy of that name the caller
+listed. 1 to 256 items; a kept copy that changed, or a copy to be replaced whose content is neither
+`checksum` nor in `seen`, refuses the whole call before the first change.
 
 `SkillInventoryEntry` gains `adoptable: boolean`, `origin: "personal" | "harness" | "synced" |
-"collection"` and `modifiedAt: string | null`. Adoptable means: personal, a direct child of a skill
+"collection"` and `modifiedAt: string | null` (UTC with milliseconds, so text order is time order). Adoptable means: personal, a direct child of a skill
 root whose folder name is the skill name, complete checksum, not managed. `.system` is `harness`,
 Claude's `synced/` is `synced`, a skill deeper inside another folder is `collection`; `.trash` is not
 scanned. `duplicate` is true only when one harness sees one name at two different canonical paths.

@@ -305,9 +305,15 @@ pub fn adopt_plan(list: &Value, args: &SkillAdoptArgs) -> Result<AdoptPlan, Stri
             ));
         }
     }
-    for (name, _) in &args.keep {
+    for (index, (name, _)) in args.keep.iter().enumerate() {
         if !copies.contains_key(name) || !(args.all || args.name.contains(name)) {
             return Err(format!("--keep {name}: no such skill selected"));
+        }
+        if args.keep[..index]
+            .iter()
+            .any(|(earlier, _)| earlier == name)
+        {
+            return Err(format!("--keep {name}: given more than once"));
         }
     }
     let mut items = Vec::new();
@@ -329,7 +335,9 @@ pub fn adopt_plan(list: &Value, args: &SkillAdoptArgs) -> Result<AdoptPlan, Stri
                 .max_by(|a, b| a.1.modified.cmp(&b.1.modified).then_with(|| b.0.cmp(a.0)))
                 .ok_or_else(|| format!("{name} has no copies"))?,
         };
-        items.push(json!({"name":name,"path":keep.0,"checksum":keep.1.checksum}));
+        // The daemon replaces only content named here: a copy that changed since is refused.
+        let seen: BTreeSet<&str> = versions.values().map(|c| c.checksum.as_str()).collect();
+        items.push(json!({"name":name,"path":keep.0,"checksum":keep.1.checksum,"seen":seen}));
         chosen.push(json!({
             "name": name,
             "keep": keep.0,

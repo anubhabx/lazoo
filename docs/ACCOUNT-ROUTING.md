@@ -330,8 +330,9 @@ sees a fix straight away. `refresh: true` skips the cache, concurrent calls for 
 query, and putting, removing or signing in an account drops its entry. Because a cold harness can
 take longer than the desktop's 5 second read deadline, the desktop calls it as a mutation.
 
-Email, organization and plan go back to the caller only: they are never logged, stored or put on an
-event. `detail` and `modelsDetail` are fixed sentences that tell the owner what to do, never harness
+Email, organization and plan go back to the caller only: the daemon never logs or stores them or
+puts them on an event. The desktop keeps one thing: an account added by signing in is named after
+its email, and that name is stored and published like any label the owner types. `detail` and `modelsDetail` are fixed sentences that tell the owner what to do, never harness
 output. A query that fails is a result with `state: "unknown"`, not an RPC error. Antigravity's
 `status: "ERROR"` is `action-needed` ("Google needs you to verify this account. Run agy in a
 terminal and follow its link.") and the same sentence follows `provider authentication is not ready:`
