@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   Avatar,
@@ -298,7 +298,11 @@ function EmployeeDialog({
 }) {
   const store = useStore();
   const [form, setForm] = useState<EmployeeForm>(() => formFor(employee));
+  // Each opening, closing or switch of employee starts a new generation, so a
+  // save that finishes late cannot close a dialog that is no longer its own.
+  const generation = useRef(0);
   useEffect(() => {
+    generation.current += 1;
     if (open) setForm(formFor(employee));
   }, [open, employee]);
   const editing = employee !== null;
@@ -311,6 +315,7 @@ function EmployeeDialog({
     event.preventDefault();
     const name = form.name.trim();
     if (!name) return;
+    const started = generation.current;
     const result = employee
       ? await store.mutate(
           "employee.update",
@@ -353,7 +358,7 @@ function EmployeeDialog({
         );
     if (!result) return;
     onSaved();
-    onClose();
+    if (generation.current === started) onClose();
     store.toast({
       tone: "info",
       title: editing ? "Employee updated" : "Employee created",

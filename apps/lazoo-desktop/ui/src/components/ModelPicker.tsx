@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { EFFORTS } from "../lib/presets";
 import type { ProviderModel } from "../lib/protocol";
@@ -45,6 +45,16 @@ export function ModelPicker({
   const models = data?.models ?? [];
   const known = models.some((model) => model.id === value);
   const typing = custom || (!loading && models.length === 0);
+  // Read before the commit that swaps the select for the input: only then is
+  // it known whether the select still held focus.
+  const selectHadFocus = useRef(false);
+  selectHadFocus.current =
+    field.current?.tagName === "SELECT" &&
+    document.activeElement === field.current;
+  // A lookup that fails while the select is focused must not strand the keyboard.
+  useLayoutEffect(() => {
+    if (typing && selectHadFocus.current) field.current?.focus();
+  }, [typing]);
   const suffix = size === "sm" ? "sm" : "";
   const defaultModel = models.find((model) => model.isDefault);
   const status = loading
@@ -158,6 +168,18 @@ export function ModelPicker({
   );
 }
 
+/** The efforts a model takes: its own list, else the harness's usual ones. */
+export function effortsFor(
+  provider: string,
+  models: ProviderModel[],
+  model: string,
+): string[] {
+  const chosen = models.find((entry) =>
+    model ? entry.id === model : entry.isDefault,
+  );
+  return chosen?.efforts.length ? chosen.efforts : (EFFORTS[provider] ?? []);
+}
+
 /** Effort levels for the chosen model; the harness default when it has none. */
 export function EffortPicker({
   id,
@@ -178,9 +200,7 @@ export function EffortPicker({
   const chosen = data?.models.find((entry) =>
     model ? entry.id === model : entry.isDefault,
   );
-  const options = chosen?.efforts.length
-    ? chosen.efforts
-    : (EFFORTS[provider] ?? []);
+  const options = effortsFor(provider, data?.models ?? [], model);
   const latest = useRef(onChange);
   latest.current = onChange;
   const subject = `${provider}|${model}`;

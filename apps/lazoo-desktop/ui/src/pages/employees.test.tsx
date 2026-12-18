@@ -29,9 +29,9 @@ const employee: EmployeeRecord = {
   disabledAt: null,
 };
 
-function mount() {
+function mount(roster: EmployeeRecord[] = [employee]) {
   const bridge = createFakeBridge();
-  bridge.on("employee.list", [employee]);
+  bridge.on("employee.list", roster);
   bridge.on("provider.list", [
     {
       provider: "codex",
@@ -121,6 +121,45 @@ describe("Employees", () => {
       ).not.toBeInTheDocument(),
     );
     expect(bridge.callsTo("employee.list").length).toBeGreaterThan(1);
+  });
+
+  test("a save that finishes late does not close another employee's form", async () => {
+    const other: EmployeeRecord = { ...employee, id: "emp-2", name: "pixel" };
+    const bridge = mount([employee, other]);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    bridge.on("employee.update", async () => {
+      await gate;
+      return { employee };
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit forge" }));
+    const first = await screen.findByRole("dialog", { name: "Edit forge" });
+    await user.click(
+      within(first).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("employee.update")).toHaveLength(1),
+    );
+    await user.click(within(first).getByRole("button", { name: "Cancel" }));
+    await user.click(await screen.findByRole("button", { name: "Edit pixel" }));
+    await screen.findByRole("dialog", { name: "Edit pixel" });
+    const loads = bridge.callsTo("employee.list").length;
+    finish();
+    // The save landed and the list reloaded, yet this form stays open.
+    await waitFor(() =>
+      expect(bridge.callsTo("employee.list").length).toBeGreaterThan(loads),
+    );
+    // A closing form would leave the page well within this time.
+    await expect(
+      waitFor(
+        () =>
+          expect(
+            screen.queryByRole("dialog", { name: "Edit pixel" }),
+          ).not.toBeInTheDocument(),
+        { timeout: 600 },
+      ),
+    ).rejects.toThrow();
   });
 
   test("an employee can be edited back to the harness default", async () => {

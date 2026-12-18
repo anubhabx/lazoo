@@ -25,6 +25,7 @@ import type {
   PluginPreview,
   PluginRecord,
   PluginTargetState,
+  SkillAdoptItem,
   SkillExposure,
   SkillInventoryEntry,
   SkillPreview,
@@ -43,7 +44,7 @@ const AGENTS = `${EXT_HOME}\\.agents\\skills`;
 const CLAUDE = `${EXT_HOME}\\.claude\\skills`;
 /** Who reads each personal skills folder. */
 const READERS: Record<string, string[]> = {
-  [AGENTS]: ["codex", "github-copilot", "antigravity"],
+  [AGENTS]: ["codex", "github-copilot", "opencode"],
   [CLAUDE]: ["claude-code", "opencode"],
 };
 
@@ -105,7 +106,7 @@ function computerInventory(): SkillInventoryEntry[] {
   linked.forEach((name, index) => {
     const real = `${AGENTS}\\${name}`;
     const stamp = {
-      modifiedAt: `2026-0${(index % 9) + 1}-1${index % 9}T09:00:00Z`,
+      modifiedAt: `2026-0${(index % 9) + 1}-1${index % 9}T09:00:00.000Z`,
     };
     add(name, AGENTS, "real-dir", real, stamp);
     add(name, CLAUDE, "link", real, stamp);
@@ -116,13 +117,13 @@ function computerInventory(): SkillInventoryEntry[] {
       checksum: `sha256:${name}-old`,
       fileCount: 3,
       bytes: 4_200,
-      modifiedAt: "2026-08-03T09:00:00Z",
+      modifiedAt: "2026-08-03T09:00:00.000Z",
     });
     add(name, CLAUDE, "real-dir", `${CLAUDE}\\${name}`, {
       checksum: `sha256:${name}-new`,
       fileCount: 5,
       bytes: 9_800,
-      modifiedAt: "2026-11-21T16:30:00Z",
+      modifiedAt: "2026-11-21T16:30:00.000Z",
     });
   }
   // The same content in two folders: separate copies, nothing to choose.
@@ -495,6 +496,11 @@ export function createExtensionHandlers(
       const name = String(params.name);
       const old = library.find((skill) => skill.name === name);
       if (!old) fail("LZ-INVALID-PARAMS", "skill is not in the Lazoo library");
+      if (old.adopted)
+        fail(
+          "LZ-SKILL-NO-SOURCE",
+          "This skill was brought in from this computer, so there is no source to update it from.",
+        );
       const next = skillInfo(name, {
         checksum: `sha256:${name}-newer`,
         fileCount: old.fileCount + 1,
@@ -559,24 +565,44 @@ export function createExtensionHandlers(
     },
     "skill.adopt": (params) => {
       checkRevision(params.expectedRevision);
-      const items = params.items as {
-        name: string;
-        path: string;
-        checksum: string;
-      }[];
-      if (!items?.length || items.length > 256)
+      const items = params.items as (Omit<SkillAdoptItem, "seen"> & {
+        seen?: string[];
+      })[];
+      if (
+        !items?.length ||
+        items.length > 256 ||
+        new Set(items.map((item) => item.name)).size !== items.length
+      )
         fail("LZ-INVALID-PARAMS", "invalid extension parameters");
-      for (const item of items) {
-        const kept = computer.find(
-          (entry) =>
-            entry.name === item.name && entry.canonicalPath === item.path,
+      const drift = () =>
+        fail(
+          "LZ-EXTENSION-DRIFT",
+          "a skill changed since it was listed; refresh and try again",
         );
-        if (!kept || kept.checksum !== item.checksum)
-          fail(
-            "LZ-EXTENSION-DRIFT",
-            "a skill changed since it was listed; refresh and try again",
-          );
+      // The whole batch is checked before anything changes, as the daemon does.
+      for (const item of items) {
+        const copies = computer.filter(
+          (entry) => entry.name === item.name && entry.adoptable,
+        );
+        if (
+          !copies.some(
+            (entry) =>
+              entry.canonicalPath === item.path &&
+              entry.checksum === item.checksum,
+          )
+        )
+          drift();
+        // A folder that differs is replaced only if the caller listed it.
+        const known = new Set([item.checksum, ...(item.seen ?? [])]);
+        if (
+          copies.some(
+            (entry) =>
+              entry.kind === "real-dir" && !known.has(entry.checksum ?? ""),
+          )
+        )
+          drift();
       }
+      const keptBackups: string[] = [];
       for (const item of items) {
         const entries = computer.filter((entry) => entry.name === item.name);
         const kept = entries.find(
@@ -596,6 +622,7 @@ export function createExtensionHandlers(
               gitRef: null,
             },
             resolvedRevision: null,
+            adopted: true,
           },
         ].sort((a, b) => a.name.localeCompare(b.name));
         // Every harness that saw the skill keeps seeing it, now through a link.
@@ -616,10 +643,27 @@ export function createExtensionHandlers(
                   entry.provider === "opencode",
               }),
             );
+        // A folder whose content differs from the kept copy is set aside.
+        for (const path of new Set(
+          entries
+            .filter(
+              (entry) =>
+                entry.kind === "real-dir" && entry.checksum !== kept.checksum,
+            )
+            .map((entry) => entry.path),
+        ))
+          keptBackups.push(
+            `${outcome("skill.adopt").backupDirectory}\\${item.name}\\${path.split("\\").at(-3)}`,
+          );
         computer = computer.filter((entry) => entry.name !== item.name);
       }
       finish("skill");
-      return { revision, outcome: outcome("skill.adopt"), library, exposures };
+      return {
+        revision,
+        outcome: { ...outcome("skill.adopt"), keptBackups },
+        library,
+        exposures,
+      };
     },
     "skill.remove": (params) => {
       checkRevision(params.expectedRevision);

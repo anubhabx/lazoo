@@ -194,6 +194,52 @@ describe("Store", () => {
     store.dispose();
   });
 
+  test("a mutation retried after a lost reply keeps its key only while its payload is unchanged", async () => {
+    const bridge = scripted();
+    const store = new Store(bridge, { statusPollMs: 0 });
+    await store.init();
+    bridge.fail("employee.update", {
+      code: "LZ-DESKTOP-TIMEOUT",
+      message: "no reply",
+    });
+    const operation = "employee.update:emp-1:4";
+    await store.mutate(
+      "employee.update",
+      { id: "emp-1", role: "A" },
+      operation,
+    );
+    bridge.on("employee.update", { ok: true });
+    // Same settings again: the earlier request may have committed, so replay it.
+    await store.mutate(
+      "employee.update",
+      { id: "emp-1", role: "A" },
+      operation,
+    );
+    bridge.fail("employee.update", {
+      code: "LZ-DESKTOP-TIMEOUT",
+      message: "no reply",
+    });
+    await store.mutate(
+      "employee.update",
+      { id: "emp-1", role: "B" },
+      operation,
+    );
+    bridge.on("employee.update", { ok: true });
+    // Changed settings: the old key would return A's reply and never apply B.
+    await store.mutate(
+      "employee.update",
+      { id: "emp-1", role: "C" },
+      operation,
+    );
+    const keys = (
+      bridge.callsTo("employee.update") as { idempotencyKey: string }[]
+    ).map((call) => call.idempotencyKey);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
+    expect(keys[3]).not.toBe(keys[2]);
+    store.dispose();
+  });
+
   test("start creates the conversation, then submits the first turn with activateIfNeeded", async () => {
     const bridge = scripted();
     bridge.on("conversation.create", { conversation: { id: CONVERSATION_ID } });

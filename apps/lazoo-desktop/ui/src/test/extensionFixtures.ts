@@ -99,7 +99,7 @@ export function inventoryEntry(
     alsoVisibleTo: [],
     adoptable: !overrides.managed,
     origin: "personal",
-    modifiedAt: "2026-11-02T10:00:00Z",
+    modifiedAt: "2026-11-02T10:00:00.000Z",
     ...overrides,
   };
 }

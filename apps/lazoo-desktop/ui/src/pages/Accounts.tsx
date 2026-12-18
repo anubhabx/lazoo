@@ -1,5 +1,11 @@
 import { ArrowDown, ArrowUp, Ellipsis } from "lucide-react";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 
 import { AddAccountDialog, SignInDialog } from "../components/AddAccountDialog";
 import { ModelPicker } from "../components/ModelPicker";
@@ -38,6 +44,7 @@ import type {
 } from "../lib/protocol";
 import {
   describeProvider,
+  forgetDescription,
   useProviderDescription,
 } from "../lib/useProviderDescription";
 import { Failure, useRead } from "../lib/useRead";
@@ -138,6 +145,11 @@ export function AccountsPage() {
     policy,
   );
   const enabled = members.filter((account) => account.spec.enabled);
+  // The one account a test goes through, when only one can be chosen.
+  const pinnedAccount =
+    mode === "pinned"
+      ? enabled.find((account) => account.spec.id === policy.accountId)
+      : undefined;
   const label = providerLabel(current);
   // A radio only where it tells the truth: one login stays in use. In a
   // rotation or a pool nobody is "the" account, so rows say their part instead.
@@ -459,6 +471,8 @@ export function AccountsPage() {
       <VerifyDialog
         open={verifying}
         provider={current}
+        accountId={pinnedAccount?.spec.id ?? null}
+        listsComputerLogin={mode !== "inherited" && !pinnedAccount}
         onClose={() => setVerifying(false)}
         reload={accounts.reload}
       />
@@ -614,6 +628,7 @@ function AccountRow({
   reload: () => void;
 }) {
   const store = useStore();
+  const bridge = useBridge();
   useAppState();
   const description = useProviderDescription(
     account.spec.provider,
@@ -622,6 +637,8 @@ function AccountRow({
   const [form, setForm] = useState<"rename" | "key" | null>(null);
   const [text, setText] = useState("");
   const [removing, setRemoving] = useState(false);
+  // Which opening of the form this is, so an earlier save cannot close a later one.
+  const opened = useRef(0);
   const identity = description.data?.identity;
   const label = account.spec.label;
   const native = account.spec.credentialKind === "native-profile";
@@ -664,6 +681,7 @@ function AccountRow({
     event.preventDefault();
     if (!text.trim()) return;
     const renaming = form === "rename";
+    const instance = opened.current;
     const result = await mutate(
       "provider.accounts.put",
       {
@@ -673,7 +691,19 @@ function AccountRow({
       },
       `account.${renaming ? "rename" : "rotate"}:${account.spec.id}:${account.revision}`,
     );
-    // A new key is not kept past the call that carried it.
+    // The old description belonged to the old key: drop it and ask again.
+    if (result && !renaming) {
+      forgetDescription(bridge, account.spec.provider, account.spec.id);
+      void describeProvider(
+        bridge,
+        account.spec.provider,
+        account.spec.id,
+        true,
+      );
+    }
+    // A form opened meanwhile has its own text; leave it alone. A new key is
+    // not kept past the call that carried it.
+    if (opened.current !== instance) return;
     setText("");
     if (result) setForm(null);
   }
@@ -710,6 +740,7 @@ function AccountRow({
               {
                 label: "Rename",
                 onSelect: () => {
+                  opened.current += 1;
                   setText(label);
                   setForm("rename");
                 },
@@ -719,6 +750,7 @@ function AccountRow({
                     {
                       label: "Replace key",
                       onSelect: () => {
+                        opened.current += 1;
                         setText("");
                         setForm("key");
                       },
@@ -773,6 +805,7 @@ function AccountRow({
           <Button
             variant="ghost"
             onClick={() => {
+              opened.current += 1;
               setForm(null);
               setText("");
             }}
@@ -1044,11 +1077,17 @@ function compact(value: number): string {
 function VerifyDialog({
   open,
   provider,
+  accountId,
+  listsComputerLogin,
   onClose,
   reload,
 }: {
   open: boolean;
   provider: string;
+  /** The account every new session uses, when there is just one. */
+  accountId: Uuid | null;
+  /** The test may go through accounts whose models the list does not show. */
+  listsComputerLogin: boolean;
   onClose: () => void;
   reload: () => void;
 }) {
@@ -1093,14 +1132,22 @@ function VerifyDialog({
           label="Verification model"
           htmlFor="account-verification-model"
           hint={
-            provider === "opencode"
-              ? "Required for API keys, as backend/model."
-              : undefined
+            [
+              provider === "opencode"
+                ? "Required for API keys, as backend/model."
+                : null,
+              listsComputerLogin
+                ? "The list shows the login on this computer. Other accounts may offer different models, so you can type a model ID."
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
           }
         >
           <ModelPicker
             id="account-verification-model"
             provider={provider}
+            accountId={accountId}
             value={model}
             onChange={setModel}
           />

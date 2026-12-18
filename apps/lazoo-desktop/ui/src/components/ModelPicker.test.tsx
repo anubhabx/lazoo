@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, test } from "vitest";
@@ -6,7 +6,7 @@ import { describe, expect, test } from "vitest";
 import { BridgeProvider, StoreProvider } from "../lib/context";
 import { Store } from "../lib/store";
 import { createFakeBridge, type FakeBridge } from "../test/fakeBridge";
-import { described, model } from "../test/describeFixtures";
+import { CODEX_MODELS, described, model } from "../test/describeFixtures";
 import { EffortPicker, ModelPicker } from "./ModelPicker";
 import { SetupDialog } from "./SetupDialog";
 
@@ -176,6 +176,52 @@ describe("ModelPicker", () => {
     expect(screen.getByTestId("chosen")).toHaveTextContent("typed-id|");
   });
 
+  test("a failed lookup hands keyboard focus to the input that replaces the select", async () => {
+    let fail!: (failure: unknown) => void;
+    const bridge = createFakeBridge();
+    bridge.on(
+      "provider.describe",
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    render(<Harness bridge={bridge} />);
+    const select = await screen.findByLabelText("Model");
+    select.focus();
+    expect(select).toHaveFocus();
+    await act(async () =>
+      fail({ code: "LZ-PROVIDER-DESCRIBE", message: "no" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Model").tagName).toBe("INPUT"),
+    );
+    expect(screen.getByLabelText("Model")).toHaveFocus();
+  });
+
+  test("a failed lookup leaves focus alone when the user has moved on", async () => {
+    let fail!: (failure: unknown) => void;
+    const bridge = createFakeBridge();
+    bridge.on(
+      "provider.describe",
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    render(<Harness bridge={bridge} />);
+    await screen.findByLabelText("Model");
+    const effort = screen.getByLabelText("Effort");
+    effort.focus();
+    await act(async () =>
+      fail({ code: "LZ-PROVIDER-DESCRIBE", message: "no" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Model").tagName).toBe("INPUT"),
+    );
+    expect(effort).toHaveFocus();
+  });
+
   test("a harness that lists nothing says why and takes a typed ID", async () => {
     const bridge = bridgeWith(
       described({
@@ -219,9 +265,26 @@ describe("EffortPicker", () => {
   });
 
   test("with no model chosen it uses the default model's efforts", async () => {
-    render(<Harness bridge={bridgeWith(described())} />);
+    // Sol is the default here; its list differs from the static Codex fallback
+    // (which has xhigh), so ignoring the default model would fail this.
+    const bridge = bridgeWith(
+      described({
+        models: CODEX_MODELS.map((entry) => ({
+          ...entry,
+          isDefault: entry.id === "gpt-6.2-sol",
+        })),
+      }),
+    );
+    render(<Harness bridge={bridge} />);
     const select = await screen.findByLabelText("Effort");
-    await waitFor(() => expect(optionNames(select)).toContain("xhigh"));
+    await waitFor(() =>
+      expect(optionNames(select)).toEqual([
+        "Harness default",
+        "low",
+        "medium (default)",
+        "high",
+      ]),
+    );
   });
 
   test("falls back to the known efforts when the harness reports none", async () => {
@@ -245,6 +308,18 @@ describe("EffortPicker", () => {
     await waitFor(() => expect(optionNames(select)).toContain("high"));
     expect(select).toHaveValue("ultra");
     expect(select).toHaveTextContent("ultra (not offered for this model)");
+    expect(screen.getByTestId("chosen")).toHaveTextContent("gpt-6.2-sol|ultra");
+  });
+
+  test("a saved effort survives a model list that could not be read", async () => {
+    const bridge = createFakeBridge();
+    bridge.fail("provider.describe", {
+      code: "LZ-PROVIDER-DESCRIBE",
+      message: "no",
+    });
+    render(<Harness bridge={bridge} initial="gpt-6.2-sol" effort="ultra" />);
+    await screen.findByText(/Could not load the model list/);
+    expect(screen.getByLabelText("Effort")).toHaveValue("ultra");
     expect(screen.getByTestId("chosen")).toHaveTextContent("gpt-6.2-sol|ultra");
   });
 
@@ -312,5 +387,52 @@ describe("Setup dialog", () => {
     const atlas = screen.getByText("atlas").closest("li")!;
     expect(atlas).toHaveTextContent("gpt-6.3-astra");
     expect(atlas).not.toHaveTextContent("not offered");
+  });
+
+  test("a replaced model drops a preset effort it cannot take, without opening the editor", async () => {
+    const bridge = createFakeBridge();
+    bridge.on("system.status", {});
+    bridge.on("employee.list", []);
+    bridge.on("provider.list", [
+      {
+        provider: "codex",
+        detected: true,
+        executable: "x",
+        discoverySource: "path",
+      },
+    ]);
+    bridge.on(
+      "provider.describe",
+      described({
+        models: [
+          model("gpt-6.2-sol", "GPT-6.2 Sol", { efforts: ["high"] }),
+          model("gpt-6.3-astra", "GPT-6.3 Astra", {
+            efforts: ["low", "medium", "high"],
+          }),
+        ],
+      }),
+    );
+    const store = new Store(bridge, { statusPollMs: 0, debounceMs: 10 });
+    render(
+      <StoreProvider value={store}>
+        <BridgeProvider value={bridge}>
+          <SetupDialog />
+        </BridgeProvider>
+      </StoreProvider>,
+    );
+    store.openSetup();
+    // The builder asks for gpt-6.1-sol at medium; Sol now takes only high.
+    await waitFor(() =>
+      expect(screen.getByText("forge").closest("li")).toHaveTextContent(
+        "gpt-6.2-sol",
+      ),
+    );
+    expect(screen.getByText("forge").closest("li")).not.toHaveTextContent(
+      "medium",
+    );
+    // An effort the new model does take is kept.
+    expect(screen.getByText("atlas").closest("li")).toHaveTextContent(
+      "gpt-6.3-astra · high",
+    );
   });
 });

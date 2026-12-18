@@ -196,8 +196,8 @@ export function createDevBridge(): Bridge {
           name: String(params.name),
           provider: String(params.provider),
           role: String(params.role),
-          model: (params.model as string | null) ?? null,
-          reasoningEffort: (params.reasoningEffort as string | null) ?? null,
+          model: (params.model as string | null) || null,
+          reasoningEffort: (params.reasoningEffort as string | null) || null,
           defaultAuthority:
             params.authorityMode as LeadCandidate["defaultAuthority"],
         });
@@ -363,12 +363,18 @@ export function createDevBridge(): Bridge {
             code: "LZ-REVISION-CONFLICT",
             message: "The employee changed elsewhere. Reload and try again.",
           };
-        // As the daemon does: a value that is not sent stays as it was.
+        // As the daemon does: a value that is not sent stays as it was, and an
+        // empty model or effort clears the override.
+        const cleared = (sent: unknown, kept: string | null) =>
+          sent === undefined || sent === null ? kept : (sent as string) || null;
         Object.assign(lead, {
           name: params.name ?? lead.name,
           role: params.role ?? lead.role,
-          model: params.model ?? lead.model,
-          reasoningEffort: params.reasoningEffort ?? lead.reasoningEffort,
+          model: cleared(params.model, lead.model),
+          reasoningEffort: cleared(
+            params.reasoningEffort,
+            lead.reasoningEffort,
+          ),
           defaultAuthority: params.authorityMode ?? lead.defaultAuthority,
           checkoutPolicy: params.checkoutPolicy ?? lead.checkoutPolicy,
           configurationRevision: lead.configurationRevision + 1,
@@ -906,6 +912,9 @@ function mockAccountBook() {
       const spec = params.spec as ProviderAccountSpec;
       const secret = params.secret as string | undefined;
       const existing = find(spec.id);
+      // A stale update is refused before it can change the stored secret.
+      if (existing && params.expectedRevision !== existing.revision)
+        throw stale("account");
       if (secret) secrets.set(spec.id, secret);
       if (!existing) {
         const record: ProviderAccountRecord = {
@@ -924,7 +933,6 @@ function mockAccountBook() {
         accounts.push(record);
         return structuredClone(record);
       }
-      if (params.expectedRevision !== existing.revision) throw stale("account");
       existing.spec = { ...spec };
       existing.revision += 1;
       existing.hasSecret = existing.hasSecret || Boolean(secret);
@@ -936,13 +944,8 @@ function mockAccountBook() {
         throw stale("account");
       account.deleted = true;
       account.revision += 1;
-      for (const policy of policies) {
-        policy.order = policy.order.filter((id) => id !== account.spec.id);
-        if (policy.accountId === account.spec.id) {
-          policy.mode = "inherited";
-          policy.accountId = null;
-        }
-      }
+      // As the daemon does: routing policies are left as they were, so one
+      // pinned to this account stays pinned until the owner changes it.
       return structuredClone(account);
     },
     policy(params: Record<string, unknown>) {
@@ -989,7 +992,10 @@ function mockAccountBook() {
         ? !(secrets.get(account.spec.id) ?? "").includes("bad")
         : [ACCOUNT_WORK, ACCOUNT_SIDE].includes(account.spec.id) ||
           Date.now() - (loginAt.get(account.spec.id) ?? Infinity) > 7000;
-      const reports = description.identity.state !== "unknown";
+      // A harness that cannot report identity still rejects a bad API key; a
+      // native login or an accepted key stays "unknown".
+      const reports =
+        description.identity.state !== "unknown" || (key && !signedIn);
       const labelled = (account.spec.label || "account")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, ".");

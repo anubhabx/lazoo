@@ -173,6 +173,8 @@ export interface ComputerSkill {
   }[];
   /** Distinct real folders; links to one folder are one copy. */
   copies: SkillCopy[];
+  /** The checksum of every copy listed, whichever one is kept. */
+  seen: string[];
   differ: boolean;
   adoptable: boolean;
   /** The daemon says it cannot be moved: it stays where it is. */
@@ -249,23 +251,35 @@ export function groupComputerSkills(
         providers: [...providers].sort(byProvider),
         places: [...places.values()],
         copies: kept,
+        seen: [
+          ...new Set(
+            usable.flatMap((e) => (e.checksum === null ? [] : [e.checksum])),
+          ),
+        ],
         differ: new Set(kept.map((c) => c.checksum)).size > 1,
         adoptable: known && kept.length > 0,
         held: known && kept.length === 0,
         reason: entries.find((e) => e.problems.length)?.problems[0] ?? null,
-        folders: new Set(
-          entries
-            .filter((e) => copies.has(pathKey(e.canonicalPath)))
-            .map((e) => pathKey(e.path)),
-        ).size,
+        // The daemon replaces the folders of adoptable entries only; an alias
+        // inside a collection that leads to the same copy stays as it is.
+        folders: new Set(usable.map((e) => pathKey(e.path))).size,
       };
     });
 }
 
-/** The copy to keep unless the person picks another: the most recently changed. */
+/**
+ * The copy to keep unless the person picks another: the most recently changed,
+ * to the millisecond. On a tie the lower path wins, as in `lazooctl`, so a
+ * rerun picks the same copy whatever order the daemon listed them in.
+ */
 export function newestCopy(copies: SkillCopy[]): SkillCopy {
   const time = (copy: SkillCopy) => Date.parse(copy.modifiedAt ?? "") || 0;
-  return copies.reduce((best, copy) => (time(copy) > time(best) ? copy : best));
+  return copies.reduce((best, copy) =>
+    time(copy) > time(best) ||
+    (time(copy) === time(best) && copy.canonicalPath < best.canonicalPath)
+      ? copy
+      : best,
+  );
 }
 
 export function matchesFilter(

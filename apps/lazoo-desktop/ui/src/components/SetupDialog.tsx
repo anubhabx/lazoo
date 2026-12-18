@@ -13,7 +13,7 @@ import {
 import type { AuthorityMode } from "../lib/protocol";
 import { useProviderDescription } from "../lib/useProviderDescription";
 import { authorityLabel, providerLabel } from "../lib/util";
-import { EffortPicker, ModelPicker } from "./ModelPicker";
+import { EffortPicker, ModelPicker, effortsFor } from "./ModelPicker";
 import {
   Avatar,
   Badge,
@@ -377,15 +377,31 @@ function OfferedModel({
     if (!data?.models.length || !draft.model || draft.model !== preset) return;
     const newest = newestVersion(draft.model, data.models);
     if (newest === draft.model) return;
+    // The effort the preset carried must suit the model that replaces it.
+    const effort = effortsFor(
+      draft.provider,
+      data.models,
+      newest ?? "",
+    ).includes(draft.reasoningEffort)
+      ? draft.reasoningEffort
+      : "";
     if (newest) {
-      onChange({ model: newest });
+      onChange({ model: newest, reasoningEffort: effort });
       return;
     }
     onChange({
       model: "",
+      reasoningEffort: effort,
       why: `${draft.model} is not offered by this login, so this agent uses the harness default.`,
     });
-  }, [data, draft.model, preset, onChange]);
+  }, [
+    data,
+    draft.model,
+    draft.provider,
+    draft.reasoningEffort,
+    preset,
+    onChange,
+  ]);
   return null;
 }
 

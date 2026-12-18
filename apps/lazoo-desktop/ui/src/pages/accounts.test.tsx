@@ -14,7 +14,11 @@ import type {
 } from "../lib/protocol";
 import { Store } from "../lib/store";
 import type { TerminalManager } from "../lib/terminals";
-import { described } from "../test/describeFixtures";
+import { described, model } from "../test/describeFixtures";
+import {
+  describeProvider,
+  forgetDescription,
+} from "../lib/useProviderDescription";
 import { createFakeBridge, type FakeBridge } from "../test/fakeBridge";
 import { status, terminalRecord } from "../test/fixtures";
 import { Toasts } from "../components/Toasts";
@@ -199,7 +203,9 @@ describe("Accounts page", () => {
       }),
     ).toBeChecked();
     // Asked for the computer's login and for the account, each once.
-    expect(bridge.callsTo("provider.describe")).toEqual(
+    const asked = bridge.callsTo("provider.describe");
+    expect(asked).toHaveLength(2);
+    expect(asked).toEqual(
       expect.arrayContaining([
         { provider: "codex", accountId: null, refresh: false },
         { provider: "codex", accountId: "acc-1", refresh: false },
@@ -465,6 +471,12 @@ describe("Accounts page", () => {
     await user.click(
       await screen.findByRole("tab", { name: /GitHub Copilot/ }),
     );
+    // Open the disclosure first: a closed one hides the switch from any query.
+    await user.click(screen.getByText("Advanced"));
+    expect(screen.getByText("Advanced").closest("details")!.open).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Refresh account info" }),
+    ).toBeVisible();
     expect(
       screen.queryByRole("switch", { name: "Pool API keys" }),
     ).not.toBeInTheDocument();
@@ -498,6 +510,59 @@ describe("Accounts page", () => {
       provider: "codex",
       model: "gpt-6.2-sol",
     });
+  });
+
+  test("a test through a pinned account offers that account's models", async () => {
+    const { bridge } = accountsBridge(
+      [WORK],
+      policy("pinned", { accountId: "acc-1" }),
+    );
+    bridge.on("provider.describe", (params: unknown) =>
+      (params as { accountId: string | null }).accountId === "acc-1"
+        ? described({
+            accountId: "acc-1",
+            models: [model("work-only-model", "Work only")],
+          })
+        : described(),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    await screen.findByRole("heading", { name: "Accounts" });
+    await user.click(screen.getByText("Advanced"));
+    await user.click(
+      screen.getByRole("button", { name: "Test the connection" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const picker = await within(dialog).findByLabelText("Verification model");
+    await within(picker).findByRole("option", { name: /Work only/ });
+    expect(
+      within(picker).queryByRole("option", { name: /GPT-6.2 Sol/ }),
+    ).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("login on this computer");
+  });
+
+  test("a test that may go through several accounts says its list is only this computer's login", async () => {
+    const { bridge } = accountsBridge(
+      [WORK, PERSONAL],
+      policy("priority", { order: ["acc-1", "acc-2"] }),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    await screen.findByRole("heading", { name: "Accounts" });
+    await user.click(screen.getByText("Advanced"));
+    await user.click(
+      screen.getByRole("button", { name: "Test the connection" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "The list shows the login on this computer",
+    );
+    // Typing a model ID stays possible.
+    const picker = await within(dialog).findByLabelText("Verification model");
+    await within(picker).findByRole("option", { name: /GPT-6.2 Sol/ });
+    expect(
+      within(picker).getByRole("option", { name: "Other model ID…" }),
+    ).toBeInTheDocument();
   });
 
   test("removing asks first and names the account", async () => {
@@ -574,6 +639,138 @@ describe("Accounts page", () => {
         screen.queryByLabelText("New key for CI key"),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  test("replacing a key asks about that login again and ignores an answer from before", async () => {
+    const key = account(
+      "acc-key",
+      "CI key",
+      { revision: 4, hasSecret: true },
+      {
+        credentialKind: "api-key",
+        credentialEnvironment: "OPENAI_API_KEY",
+        apiProtocol: "responses",
+      },
+    );
+    const { bridge } = accountsBridge([key]);
+    let releaseOld: () => void = () => undefined;
+    const old = new Promise<void>((resolve) => (releaseOld = resolve));
+    bridge.on("provider.describe", async (params: unknown) => {
+      const { accountId, refresh } = params as {
+        accountId: string | null;
+        refresh: boolean;
+      };
+      if (accountId !== "acc-key") return described();
+      // The first look, made for the key that is being replaced, is slow.
+      if (!refresh) {
+        await old;
+        return described({
+          accountId,
+          identity: {
+            state: "action-needed",
+            method: "api-key",
+            email: null,
+            plan: null,
+            detail: "Rejected (401).",
+          },
+        });
+      }
+      return described({
+        accountId,
+        identity: { method: "api-key", email: null, plan: null },
+      });
+    });
+    const user = userEvent.setup();
+    mount(bridge);
+    await user.click(
+      await screen.findByRole("button", { name: "More for CI key" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Replace key" }));
+    await user.type(screen.getByLabelText("New key for CI key"), "good-key");
+    await user.click(screen.getByRole("button", { name: "Save new key" }));
+    await waitFor(() =>
+      expect(
+        (bridge.callsTo("provider.describe") as { refresh: boolean }[]).some(
+          (call) => call.refresh,
+        ),
+      ).toBe(true),
+    );
+    await act(async () => {
+      releaseOld();
+      await old;
+    });
+    const group = screen.getByRole("radiogroup", { name: "Codex accounts" });
+    await waitFor(() =>
+      expect(group.textContent?.match(/Signed in/g)).toHaveLength(2),
+    );
+    expect(group).not.toHaveTextContent("Needs attention");
+  });
+
+  test("a rename that finishes late does not clear a key form opened meanwhile", async () => {
+    const key = account(
+      "acc-key",
+      "CI key",
+      { revision: 4, hasSecret: true },
+      { credentialKind: "api-key", credentialEnvironment: "OPENAI_API_KEY" },
+    );
+    const { bridge } = accountsBridge([key]);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    bridge.on("provider.accounts.put", async () => {
+      await gate;
+      return key;
+    });
+    const user = userEvent.setup();
+    mount(bridge);
+    await user.click(
+      await screen.findByRole("button", { name: "More for CI key" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+    await user.type(screen.getByLabelText("New name for CI key"), "!");
+    await user.click(screen.getByRole("button", { name: "Save name" }));
+    await waitFor(() =>
+      expect(bridge.callsTo("provider.accounts.put")).toHaveLength(1),
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "More for CI key" }));
+    await user.click(screen.getByRole("menuitem", { name: "Replace key" }));
+    await user.type(screen.getByLabelText("New key for CI key"), "typed-key");
+    await act(async () => {
+      release();
+      await gate;
+    });
+    await waitFor(() =>
+      expect(bridge.callsTo("provider.accounts.list").length).toBeGreaterThan(
+        1,
+      ),
+    );
+    expect(screen.getByLabelText("New key for CI key")).toHaveValue(
+      "typed-key",
+    );
+  });
+
+  test("a description from before a key was replaced is never used after it", async () => {
+    const bridge = createFakeBridge();
+    let releaseOld: (value: unknown) => void = () => undefined;
+    const answers = [
+      () => new Promise((resolve) => (releaseOld = resolve)),
+      () =>
+        Promise.reject({
+          code: "LZ-DESKTOP-DAEMON-OFFLINE",
+          message: "offline",
+        }),
+    ];
+    bridge.on("provider.describe", () => answers.shift()!());
+    // The old key's description is in the cache, and its check is still out.
+    const first = describeProvider(bridge, "codex", "acc-1");
+    forgetDescription(bridge, "codex", "acc-1");
+    const second = await describeProvider(bridge, "codex", "acc-1", true);
+    // The check for the new key is its own request, and its failure stands alone.
+    expect(bridge.callsTo("provider.describe")).toHaveLength(2);
+    expect(second.data).toBeNull();
+    expect(second.error).toMatchObject({ code: "LZ-DESKTOP-DAEMON-OFFLINE" });
+    releaseOld(described());
+    expect((await first).data).not.toBeNull();
   });
 
   test("an account that needs signing in again opens the provider's sign-in and checks it", async () => {
@@ -1056,5 +1253,193 @@ describe("Add account", () => {
         spec: { baseUrl: null, credentialEnvironment: "COPILOT_GITHUB_TOKEN" },
       }),
     );
+  });
+
+  test("a harness that needs a step from the owner says what, and lets them finish", async () => {
+    useFakePolling();
+    const { bridge } = accountsBridge([]);
+    bridge.on("provider.describe", (params: unknown) =>
+      described({
+        accountId: (params as { accountId: string | null }).accountId,
+        identity: {
+          state: "action-needed",
+          email: null,
+          plan: null,
+          detail:
+            "Open the link in the terminal to confirm your Google account.",
+        },
+      }),
+    );
+    const user = userEvent.setup({ delay: null });
+    mount(bridge);
+    const dialog = await openAdd(user);
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: /Sign in with your subscription/,
+      }),
+    );
+    expect(within(dialog).queryByRole("button", { name: "Done" })).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(
+      await within(dialog).findByText(
+        "Open the link in the terminal to confirm your Google account.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Done" })).toBeEnabled();
+  });
+
+  test("a name typed while the automatic rename is out is the one saved", async () => {
+    useFakePolling();
+    const { bridge, state } = accountsBridge([]);
+    bridge.on("provider.describe", (params: unknown) =>
+      described({
+        accountId: (params as { accountId: string | null }).accountId,
+        identity: { email: "dev@example.com", plan: "Plus" },
+      }),
+    );
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let puts = 0;
+    bridge.on("provider.accounts.put", async (params: unknown) => {
+      puts += 1;
+      // The second save is the automatic rename to the email.
+      if (puts === 2) await gate;
+      const { spec, expectedRevision } = params as {
+        spec: ProviderAccountRecord["spec"];
+        expectedRevision: number;
+      };
+      const record = account(
+        spec.id,
+        spec.label,
+        { revision: expectedRevision + 1 },
+        spec,
+      );
+      state.accounts = [
+        ...state.accounts.filter((entry) => entry.spec.id !== spec.id),
+        record,
+      ];
+      return record;
+    });
+    const user = userEvent.setup({ delay: null });
+    mount(bridge);
+    const dialog = await openAdd(user);
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: /Sign in with your subscription/,
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    await screen.findByText("Signed in as dev@example.com, Plus");
+    await waitFor(() => expect(puts).toBe(2));
+    await user.type(within(dialog).getByLabelText("Name (optional)"), "Side");
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await act(async () => {
+      release();
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await waitFor(() =>
+      expect(bridge.callsTo("provider.accounts.put")[2]).toMatchObject({
+        spec: { label: "Side" },
+        expectedRevision: 2,
+      }),
+    );
+  });
+
+  test("Back and Cancel stop while the half-made account cannot be removed", async () => {
+    const { bridge } = accountsBridge([]);
+    bridge.on("provider.describe", (params: unknown) =>
+      (params as { accountId: string | null }).accountId
+        ? described({
+            identity: { state: "action-needed", detail: "Rejected (401)." },
+          })
+        : described(),
+    );
+    let failing = true;
+    bridge.on("provider.accounts.remove", () => {
+      if (failing) throw { code: "LZ-ACCOUNT-STALE", message: "stale" };
+      return { ok: true };
+    });
+    const user = userEvent.setup();
+    mount(bridge);
+    const dialog = await openAdd(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: /Use an API key/ }),
+    );
+    await user.type(
+      await within(dialog).findByLabelText("API key"),
+      "sk-wrong",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Check key" }));
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    await waitFor(() =>
+      expect(bridge.callsTo("provider.accounts.remove")).toHaveLength(1),
+    );
+    expect(within(dialog).getByLabelText("API key")).toBeInTheDocument();
+    // Closing the dialog is stopped the same way.
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(bridge.callsTo("provider.accounts.remove")).toHaveLength(2),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Add an account" }),
+    ).toBeInTheDocument();
+    // The same account is retried, not a second one made.
+    failing = false;
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    expect(
+      await within(dialog).findByText("How do you want to use it?"),
+    ).toBeInTheDocument();
+    const removes = bridge.callsTo("provider.accounts.remove") as {
+      id: string;
+    }[];
+    expect(removes).toHaveLength(3);
+    expect(new Set(removes.map((call) => call.id)).size).toBe(1);
+    expect(bridge.callsTo("provider.accounts.put")).toHaveLength(1);
+  });
+
+  test("the dialog stays open when new sessions could not be switched to the account", async () => {
+    const { bridge } = accountsBridge([]);
+    let failing = true;
+    bridge.on("provider.accounts.policy", (params: unknown) => {
+      if (failing) throw { code: "LZ-ACCOUNT-STALE", message: "policy moved" };
+      return { ...(params as ProviderAccountPolicy), revision: 8 };
+    });
+    const user = userEvent.setup();
+    mount(bridge);
+    const dialog = await openAdd(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: /Use an API key/ }),
+    );
+    await user.type(
+      await within(dialog).findByLabelText("API key"),
+      "sk-right",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Check key" }));
+    await within(dialog).findByText("Key accepted");
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(bridge.callsTo("provider.accounts.policy")).toHaveLength(1),
+    );
+    expect(
+      await within(dialog).findByRole("checkbox", {
+        name: "Use it for new sessions",
+      }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("dialog", { name: "Add an account" }),
+    ).toBeInTheDocument();
+    failing = false;
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Add an account" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(bridge.callsTo("provider.accounts.policy")).toHaveLength(2);
   });
 });

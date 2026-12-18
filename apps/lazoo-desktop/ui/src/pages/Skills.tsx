@@ -30,6 +30,7 @@ import {
   ADOPT_BATCH,
   EXTENSION_PROVIDERS,
   ErrorLine,
+  cleanPath,
   displayPath,
   groupComputerSkills,
   homePath,
@@ -49,6 +50,7 @@ import type {
   ExposureMode,
   LibrarySkill,
   RpcFailure,
+  SkillAdoptItem,
   SkillExposure,
   SkillInfo,
   SkillListResult,
@@ -200,6 +202,17 @@ function ownLinks(
   );
 }
 
+function sharedFolderOf(
+  exposure: SkillExposure,
+  list: SkillListResult,
+): SharedFolder {
+  return {
+    folder: homePath(parentPath(exposure.path)).replaceAll("\\", "/"),
+    providers: readersOf(exposure, list),
+    exposure,
+  };
+}
+
 /** The links in folders no single harness owns, such as `~/.agents/skills`; one per folder. */
 function sharedLinks(
   skill: LibrarySkill,
@@ -212,22 +225,26 @@ function sharedLinks(
         entry.shared &&
         !ownLinks(skill, list, entry.target.provider).includes(entry),
     )
-    .map((exposure) => ({
-      folder: homePath(parentPath(exposure.path)).replaceAll("\\", "/"),
-      providers: readersOf(exposure, list),
-      exposure,
-    }));
+    .map((exposure) => sharedFolderOf(exposure, list));
 }
 
-/** The shared folder each harness reaches a library skill through, if it does. */
+/**
+ * The shared folder each harness reaches a library skill through, if it does.
+ * This is who can see the skill, so a harness's own link counts too: Claude's
+ * link in `~/.claude/skills` is how OpenCode sees the skill, though only
+ * Claude's switch controls it.
+ */
 function sharedFolders(
   skill: LibrarySkill,
   list: SkillListResult,
 ): Map<string, SharedFolder> {
   const found = new Map<string, SharedFolder>();
-  for (const shared of sharedLinks(skill, list))
+  for (const exposure of list.exposures) {
+    if (exposure.name !== skill.name || !exposure.shared) continue;
+    const shared = sharedFolderOf(exposure, list);
     for (const provider of shared.providers)
       if (!found.has(provider)) found.set(provider, shared);
+  }
   return found;
 }
 
@@ -430,8 +447,11 @@ export function SkillsPage() {
       done += 1;
     }
     setWorking(false);
-    if (failure) onFailure(failure);
-    else if (last) onApplied(last);
+    if (failure) {
+      onFailure(failure);
+      // A stale failure already re-reads; any other one leaves earlier calls unread.
+      if (done && !isStale(failure)) read.reload();
+    } else if (last) onApplied(last);
     else read.reload();
     setBulkNote(
       !todo.length
@@ -535,7 +555,7 @@ export function SkillsPage() {
       ) : null}
       {outcome ? <OutcomeNote outcome={outcome} /> : null}
 
-      {(list?.library.length ?? 0) + computer.length >= 8 ? (
+      {(list?.library.length ?? 0) + computer.length >= 8 || query !== "" ? (
         <input
           type="search"
           className="input ext-filter"
@@ -794,6 +814,14 @@ const LibraryRow = memo(function LibraryRow({
               target.compatibility === "Native",
           );
           const through = exposure ? undefined : shared.get(provider);
+          // A link another harness's switch controls has no menu entry.
+          const owner =
+            through &&
+            ownLinks(skill, list, through.exposure.target.provider).includes(
+              through.exposure,
+            )
+              ? through.exposure.target.provider
+              : null;
           return (
             <button
               key={provider}
@@ -804,7 +832,7 @@ const LibraryRow = memo(function LibraryRow({
               aria-label={`${providerLabel(provider)} for ${skill.name}`}
               title={
                 through
-                  ? `Linked through ${through.folder}, which ${listWords(through.providers.map(providerLabel))} all read. Use the row menu to remove it from all of them.`
+                  ? `Linked through ${through.folder}, which ${listWords(through.providers.map(providerLabel))} all read. ${owner ? `Turn ${providerLabel(owner)} off` : "Use the row menu"} to remove it from all of them.`
                   : !native
                     ? `${providerLabel(provider)} has no skills folder Lazoo can use`
                     : exposure
@@ -1018,6 +1046,8 @@ function AdoptDialog({
     done: number;
     outcome: SkillOutcome | null;
     error: RpcFailure | null;
+    /** Where the daemon set aside earlier versions, over every batch that went in. */
+    kept: string[];
   } | null>(null);
 
   useEffect(() => {
@@ -1030,7 +1060,7 @@ function AdoptDialog({
   const rows = skills ?? [];
   const folders = rows.reduce((sum, row) => sum + row.folders, 0);
   const differing = rows.filter((row) => row.differ);
-  const items = rows.map((row) => {
+  const items: SkillAdoptItem[] = rows.map((row) => {
     const copy =
       row.copies.find((entry) => entry.canonicalPath === keep[row.name]) ??
       newestCopy(row.copies);
@@ -1038,6 +1068,7 @@ function AdoptDialog({
       name: row.name,
       path: copy.canonicalPath,
       checksum: copy.checksum,
+      seen: row.seen,
     };
   });
 
@@ -1049,6 +1080,7 @@ function AdoptDialog({
     let done = 0;
     let last: SkillOutcome | null = null;
     let error: RpcFailure | null = null;
+    const kept = new Set<string>();
     for (let start = 0; start < items.length; start += ADOPT_BATCH) {
       const batch = items.slice(start, start + ADOPT_BATCH);
       const call = await attempt(() =>
@@ -1064,13 +1096,14 @@ function AdoptDialog({
         break;
       }
       last = call.value.outcome;
+      for (const path of last.keptBackups ?? []) kept.add(path);
       if (last.status !== "applied") break;
       done += batch.length;
       revision = call.value.revision;
       setProgress(done);
     }
     setRunning(false);
-    setResult({ done, outcome: last, error });
+    setResult({ done, outcome: last, error, kept: [...kept] });
     if (done === items.length) onDone();
     onReload();
   }
@@ -1080,7 +1113,10 @@ function AdoptDialog({
   return (
     <Dialog
       open={Boolean(skills)}
-      onClose={onClose}
+      // Escape and the backdrop must not close it while a batch is in flight.
+      onClose={() => {
+        if (!running) onClose();
+      }}
       title="Bring skills into the library"
       description="Lazoo keeps one copy of each skill in its library. Every folder that has the skill now becomes a link to that copy, so every harness keeps seeing it."
       width={620}
@@ -1201,6 +1237,22 @@ function AdoptDialog({
               <OutcomeNote outcome={result.outcome} />
             ) : null}
             <ErrorLine error={result.error} />
+            {result.kept.length ? (
+              <>
+                <p>
+                  {result.kept.length === 1
+                    ? "An earlier version of a skill was set aside, not deleted. It is in:"
+                    : `${result.kept.length} earlier versions of skills were set aside, not deleted. They are in:`}
+                </p>
+                <ul className="ext-paths">
+                  {result.kept.map((path) => (
+                    <li key={path}>
+                      <code>{cleanPath(path)}</code>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
           </>
         ) : null}
       </div>

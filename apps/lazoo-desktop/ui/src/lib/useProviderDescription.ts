@@ -26,6 +26,8 @@ const STALE_MS = 60_000;
 interface Cache {
   entries: Map<string, DescriptionEntry>;
   running: Map<string, Promise<DescriptionEntry>>;
+  /** Bumped when a login's credential changes; older requests then stand down. */
+  epochs: Map<string, number>;
 }
 
 // One cache per bridge, so every picker for one login shares one request and
@@ -36,7 +38,7 @@ const listeners = new Set<() => void>();
 function cacheOf(bridge: Bridge): Cache {
   let cache = caches.get(bridge);
   if (!cache) {
-    cache = { entries: new Map(), running: new Map() };
+    cache = { entries: new Map(), running: new Map(), epochs: new Map() };
     caches.set(bridge, cache);
   }
   return cache;
@@ -48,6 +50,23 @@ const keyOf = (provider: string, accountId: string | null) =>
 function publish(cache: Cache, key: string, entry: DescriptionEntry) {
   cache.entries.set(key, entry);
   for (const listener of listeners) listener();
+}
+
+/**
+ * Forget what is known about one login because its credential just changed.
+ * A request still running for it can neither be joined nor publish its answer,
+ * and a later failure cannot fall back to the old description.
+ */
+export function forgetDescription(
+  bridge: Bridge,
+  provider: string,
+  accountId: string | null,
+) {
+  const cache = cacheOf(bridge);
+  const key = keyOf(provider, accountId);
+  cache.epochs.set(key, (cache.epochs.get(key) ?? 0) + 1);
+  cache.running.delete(key);
+  publish(cache, key, EMPTY);
 }
 
 /**
@@ -64,6 +83,7 @@ export function describeProvider(
   const key = keyOf(provider, accountId);
   const running = cache.running.get(key);
   if (running) return running;
+  const epoch = cache.epochs.get(key) ?? 0;
   const previous = cache.entries.get(key) ?? EMPTY;
   publish(cache, key, { ...previous, loading: true });
   const task = bridge
@@ -80,6 +100,8 @@ export function describeProvider(
       at: Date.now(),
     }))
     .then((entry) => {
+      // The credential changed while this ran: its answer describes the old one.
+      if ((cache.epochs.get(key) ?? 0) !== epoch) return entry;
       cache.running.delete(key);
       publish(cache, key, entry);
       return entry;

@@ -45,7 +45,7 @@ export function FolderField({
     <Field
       label={label}
       htmlFor={id}
-      hint={problem || error ? undefined : hint}
+      hint={error || problem ? undefined : hint}
     >
       <span className="folder-field">
         <input
@@ -55,13 +55,17 @@ export function FolderField({
           placeholder={placeholder}
           value={value}
           data-autofocus={autoFocus ? true : undefined}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={(event) => {
+            // A picker failure belongs to the folder that was being picked.
+            setProblem(null);
+            onChange(event.target.value);
+          }}
         />
         <Button onClick={() => void browse()}>Browse…</Button>
       </span>
-      {problem || error ? (
+      {error || problem ? (
         <span className="ext-error" role="alert">
-          {problem ?? error}
+          {error || problem}
         </span>
       ) : null}
     </Field>

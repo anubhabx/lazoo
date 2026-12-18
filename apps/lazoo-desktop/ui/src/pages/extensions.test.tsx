@@ -26,6 +26,7 @@ import {
   skillInfo,
   skillList,
   skillPreview,
+  skillTargets,
 } from "../test/extensionFixtures";
 import { event, status } from "../test/fixtures";
 import { SettingsPage } from "./Settings";
@@ -779,17 +780,39 @@ describe("Skills on this computer", () => {
     expect(await screen.findByText("No skills match.")).toBeInTheDocument();
   });
 
+  test("the filter box stays while a filter is active, even when the list shrinks below eight", async () => {
+    const eight = ["a", "b", "c", "d", "e", "f", "g", "h"].map((name) =>
+      place(`tool-${name}`, "codex", AGENTS),
+    );
+    const bridge = computerBridge(eight);
+    const user = userEvent.setup();
+    mount(bridge, "skills", true);
+    await user.type(
+      await screen.findByRole("searchbox", { name: "Filter skills" }),
+      "tool-a",
+    );
+    await waitFor(() => expect(bridge.subscribed.length).toBe(1));
+    bridge.on("skill.list", () =>
+      skillList({ library: [], exposures: [], inventory: eight.slice(0, 7) }),
+    );
+    bridge.emit(event(502, "skill.changed"));
+    await waitFor(() => expect(bridge.callsTo("skill.list")).toHaveLength(2));
+    expect(
+      screen.getByRole("searchbox", { name: "Filter skills" }),
+    ).toHaveValue("tool-a");
+  });
+
   test("Bring all sends every skill, keeping the newest of the copies that differ", async () => {
     const bridge = computerBridge([
       place("delta", "codex", AGENTS, AGENTS, {
         checksum: "sha256:delta-old",
-        modifiedAt: "2026-08-01T00:00:00Z",
+        modifiedAt: "2026-08-01T00:00:00.000Z",
         fileCount: 2,
         bytes: 2048,
       }),
       place("delta", "claude-code", CLAUDE, CLAUDE, {
         checksum: "sha256:delta-new",
-        modifiedAt: "2026-11-20T00:00:00Z",
+        modifiedAt: "2026-11-20T00:00:00.000Z",
         fileCount: 4,
         bytes: 8192,
       }),
@@ -831,16 +854,20 @@ describe("Skills on this computer", () => {
           name: "delta",
           path: `${CLAUDE}\\delta`,
           checksum: "sha256:delta-new",
+          // The copy that is not kept is named, so the daemon knows it was seen.
+          seen: ["sha256:delta-old", "sha256:delta-new"],
         },
         {
           name: "epsilon",
           path: `${AGENTS}\\epsilon`,
           checksum: skillInfo("epsilon").checksum,
+          seen: [skillInfo("epsilon").checksum],
         },
         {
           name: "gamma",
           path: `${AGENTS}\\gamma`,
           checksum: skillInfo("gamma").checksum,
+          seen: [skillInfo("gamma").checksum],
         },
       ],
       expectedRevision: 7,
@@ -855,11 +882,11 @@ describe("Skills on this computer", () => {
     const bridge = computerBridge([
       place("delta", "codex", AGENTS, AGENTS, {
         checksum: "sha256:delta-old",
-        modifiedAt: "2026-08-01T00:00:00Z",
+        modifiedAt: "2026-08-01T00:00:00.000Z",
       }),
       place("delta", "claude-code", CLAUDE, CLAUDE, {
         checksum: "sha256:delta-new",
-        modifiedAt: "2026-11-20T00:00:00Z",
+        modifiedAt: "2026-11-20T00:00:00.000Z",
       }),
       place("epsilon", "codex", AGENTS),
       place("gamma", "codex", AGENTS),
@@ -883,16 +910,71 @@ describe("Skills on this computer", () => {
             name: "delta",
             path: `${AGENTS}\\delta`,
             checksum: "sha256:delta-old",
+            seen: ["sha256:delta-old", "sha256:delta-new"],
           },
           {
             name: "gamma",
             path: `${AGENTS}\\gamma`,
             checksum: skillInfo("gamma").checksum,
+            seen: [skillInfo("gamma").checksum],
           },
         ],
         expectedRevision: 7,
       }),
     );
+  });
+
+  test("copies changed in the same second are told apart by the millisecond, and a tie goes to the lower path", async () => {
+    const bridge = computerBridge([
+      place("delta", "codex", AGENTS, AGENTS, {
+        checksum: "sha256:delta-early",
+        modifiedAt: "2026-12-17T10:00:00.100Z",
+      }),
+      place("delta", "claude-code", CLAUDE, CLAUDE, {
+        checksum: "sha256:delta-late",
+        modifiedAt: "2026-12-17T10:00:00.900Z",
+      }),
+      // Listed with the higher path first: the lower one still wins.
+      place("tied", "claude-code", CLAUDE, CLAUDE, {
+        checksum: "sha256:tied-claude",
+        modifiedAt: "2026-12-17T10:00:00.500Z",
+      }),
+      place("tied", "codex", AGENTS, AGENTS, {
+        checksum: "sha256:tied-agents",
+        modifiedAt: "2026-12-17T10:00:00.500Z",
+      }),
+    ]);
+    bridge.on("skill.adopt", adoptOutcome);
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 2 into library" }),
+    );
+    await waitFor(() => expect(bridge.callsTo("skill.adopt")).toHaveLength(1));
+    const { items } = bridge.callsTo("skill.adopt")[0] as {
+      items: { name: string; path: string }[];
+    };
+    expect(items.map((item) => [item.name, item.path])).toEqual([
+      ["delta", `${CLAUDE}\\delta`],
+      ["tied", `${AGENTS}\\tied`],
+    ]);
+  });
+
+  test("an alias inside a collection is not counted as a folder that becomes a link", async () => {
+    const user = userEvent.setup();
+    mount(
+      computerBridge([
+        place("alpha", "codex", AGENTS),
+        place("alpha", "codex", `${AGENTS}\\repo\\skills`, AGENTS, {
+          origin: "collection",
+          adoptable: false,
+        }),
+      ]),
+      "skills",
+    );
+    const dialog = await openAdopt(user);
+    expect(dialog).toHaveTextContent("1 skill. 1 folder becomes a link.");
   });
 
   test("skills the harness manages are collapsed and cannot be chosen", async () => {
@@ -1038,6 +1120,100 @@ describe("Skills on this computer", () => {
     ).toBeInTheDocument();
     expect(dialog).toHaveTextContent("LZ-EXTENSION-IO");
     expect(bridge.callsTo("skill.adopt")).toHaveLength(2);
+  });
+
+  test("the folders of originals that were set aside are listed after a successful run", async () => {
+    const bridge = computerBridge([place("alpha", "codex", AGENTS)]);
+    bridge.on("skill.adopt", (params: unknown) => ({
+      ...adoptOutcome(params),
+      outcome: {
+        ...adoptOutcome(params).outcome,
+        keptBackups: ["\\\\?\\C:\\Lazoo\\backup\\alpha"],
+      },
+    }));
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 1 into library" }),
+    );
+    expect(
+      await within(dialog).findByText("Brought 1 skill into the library."),
+    ).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("set aside, not deleted");
+    expect(within(dialog).getByText("C:\\Lazoo\\backup\\alpha")).toBeVisible();
+  });
+
+  test("the folders set aside by earlier batches are still listed when a later batch stops", async () => {
+    const bridge = computerBridge(
+      Array.from({ length: 300 }, (_, index) =>
+        place(`skill-${String(index).padStart(3, "0")}`, "codex", AGENTS),
+      ),
+    );
+    let count = 0;
+    bridge.on("skill.adopt", (params: unknown) => {
+      count += 1;
+      if (count === 2)
+        throw {
+          code: "LZ-EXTENSION-IO",
+          message: "extension filesystem operation failed",
+        };
+      return {
+        ...adoptOutcome(params),
+        outcome: {
+          ...adoptOutcome(params).outcome,
+          keptBackups: ["C:\\Lazoo\\backup\\skill-000"],
+        },
+      };
+    });
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 300 into library" }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "256 of 300 were brought in before it stopped.",
+      ),
+    ).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("LZ-EXTENSION-IO");
+    expect(
+      within(dialog).getByText("C:\\Lazoo\\backup\\skill-000"),
+    ).toBeVisible();
+  });
+
+  test("Escape and the backdrop do not close the dialog while a batch is running", async () => {
+    const bridge = computerBridge([place("alpha", "codex", AGENTS)]);
+    let release: () => void = () => undefined;
+    bridge.on(
+      "skill.adopt",
+      (params: unknown) =>
+        new Promise((resolve) => {
+          release = () => resolve(adoptOutcome(params));
+        }),
+    );
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const dialog = await openAdopt(user);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bring 1 into library" }),
+    );
+    await within(dialog).findByText(/Bringing in 0 of 1/);
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByRole("dialog", { name: "Bring skills into the library" }),
+    ).toBeInTheDocument();
+    release();
+    expect(
+      await within(dialog).findByText("Brought 1 skill into the library."),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Bring skills into the library" }),
+      ).not.toBeInTheDocument(),
+    );
   });
 
   test("a rolled-back adoption is not shown as success", async () => {
@@ -1190,6 +1366,107 @@ describe("Library skills in shared folders", () => {
     );
   });
 
+  test("a harness that reads another harness's link shows as on, and only the owner's switch removes it", async () => {
+    const lib = `${EXT_HOME}\\lib`;
+    const bridge = skillBridge();
+    bridge.on("skill.list", () =>
+      skillList({
+        library: [librarySkill("alpha")],
+        // Claude's own skills folder is the one its link sits in.
+        targets: skillTargets().map((target) =>
+          target.target.provider === "claude-code"
+            ? { ...target, exposureDirectory: CLAUDE }
+            : target,
+        ),
+        exposures: [
+          skillExposure("alpha", "claude-code", {
+            path: `${CLAUDE}\\alpha`,
+            shared: true,
+          }),
+        ],
+        inventory: [
+          place("alpha", "claude-code", CLAUDE, lib, { managed: true }),
+          place("alpha", "opencode", CLAUDE, lib, { managed: true }),
+        ],
+      }),
+    );
+    bridge.on("skill.expose", () => skillOutcome("skill.expose"));
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const claude = await screen.findByRole("button", {
+      name: "Claude Code for alpha",
+    });
+    const opencode = screen.getByRole("button", { name: "OpenCode for alpha" });
+    // Claude's own switch still works; OpenCode is on through Claude's link.
+    expect(claude).toHaveAttribute("aria-pressed", "true");
+    expect(claude).not.toHaveAttribute("aria-disabled");
+    expect(opencode).toHaveAttribute("aria-pressed", "true");
+    expect(opencode).toHaveAttribute("aria-disabled", "true");
+    expect(opencode).toHaveAttribute(
+      "title",
+      expect.stringContaining("Turn Claude Code off"),
+    );
+    await user.click(opencode);
+    expect(bridge.callsTo("skill.expose")).toHaveLength(0);
+    // Nothing in the menu removes a link another harness's switch owns.
+    await user.click(screen.getByRole("button", { name: "More for alpha" }));
+    expect(
+      screen.queryByRole("menuitem", { name: /Remove from/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("every shared folder a skill is linked in has its own removal, naming only its readers", async () => {
+    const lib = `${EXT_HOME}\\lib`;
+    const gemini = `${EXT_HOME}\\.gemini\\skills`;
+    const bridge = skillBridge();
+    bridge.on("skill.list", () =>
+      skillList({
+        library: [librarySkill("wide")],
+        exposures: [
+          skillExposure("wide", "codex", {
+            path: `${AGENTS}\\wide`,
+            shared: true,
+          }),
+          skillExposure("wide", "antigravity", {
+            path: `${gemini}\\wide`,
+            shared: true,
+          }),
+        ],
+        inventory: [
+          place("wide", "codex", AGENTS, lib, { managed: true }),
+          place("wide", "github-copilot", AGENTS, lib, { managed: true }),
+          place("wide", "antigravity", gemini, lib, { managed: true }),
+        ],
+      }),
+    );
+    bridge.on("skill.unexpose", () => skillOutcome("skill.unexpose"));
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    await user.click(
+      await screen.findByRole("button", { name: "More for wide" }),
+    );
+    expect(
+      screen.getByRole("menuitem", { name: "Remove from ~/.agents/skills" }),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("menuitem", { name: "Remove from ~/.gemini/skills" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove wide from the shared folder",
+    });
+    expect(dialog).toHaveTextContent("Antigravity");
+    expect(dialog).not.toHaveTextContent("Codex");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove from shared folder" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("skill.unexpose")[0]).toMatchObject({
+        name: "wide",
+        paths: [`${gemini}\\wide`],
+      }),
+    );
+  });
+
   test("Show in turns a harness on for each chosen skill with the fresh revision", async () => {
     const bridge = skillBridge();
     bridge.on("skill.list", () =>
@@ -1268,6 +1545,8 @@ describe("Library skills in shared folders", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("LZ-EXTENSION-IO");
     expect(bridge.callsTo("skill.expose")).toHaveLength(2);
+    // The one that went in is read back without waiting for an event.
+    await waitFor(() => expect(bridge.callsTo("skill.list")).toHaveLength(2));
   });
 });
 

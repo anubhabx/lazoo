@@ -1417,7 +1417,7 @@ kbd,
   display: grid;
   grid-template-columns:
     76px minmax(0, 1.5fr) minmax(112px, 0.7fr) minmax(150px, 1fr)
-    44px;
+    auto;
   align-items: center;
   gap: 12px;
   min-width: 0;

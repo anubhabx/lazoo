@@ -22,7 +22,10 @@ import type {
   TerminalRecord,
   Uuid,
 } from "../lib/protocol";
-import { describeProvider } from "../lib/useProviderDescription";
+import {
+  describeProvider,
+  forgetDescription,
+} from "../lib/useProviderDescription";
 import { providerLabel } from "../lib/util";
 import { Button, Dialog, Field, Spinner } from "./primitives";
 
@@ -87,6 +90,7 @@ function keyRoute(provider: string, backend: string) {
 type Check =
   | { phase: "waiting" }
   | { phase: "signed-in"; description: ProviderDescription }
+  | { phase: "action-needed"; description: ProviderDescription }
   | { phase: "unknown"; description: ProviderDescription | null };
 
 /**
@@ -115,7 +119,13 @@ function useSignInCheck(
         setCheck({ phase: "signed-in", description: entry.data });
       else if (unknowns >= UNKNOWN_LIMIT)
         setCheck({ phase: "unknown", description: entry.data });
-      else timer = setTimeout(() => void tick(), POLL_MS);
+      else {
+        // The harness wants something more from the owner: say what, let them
+        // finish, and keep asking in case it clears on its own.
+        if (state === "action-needed" && entry.data)
+          setCheck({ phase: "action-needed", description: entry.data });
+        timer = setTimeout(() => void tick(), POLL_MS);
+      }
     };
     timer = setTimeout(() => void tick(), POLL_MS);
     return () => {
@@ -185,6 +195,9 @@ function SignInPanel({
           </>
         ) : check.phase === "signed-in" ? (
           signedInAs(check.description)
+        ) : check.phase === "action-needed" ? (
+          (check.description.identity.detail ??
+          "Finish signing in in the terminal, then press Done.")
         ) : (
           "Lazoo cannot check this harness's sign-in. Press Done when the terminal says you are signed in."
         )}
@@ -263,6 +276,8 @@ export function AddAccountDialog({
   const [rejected, setRejected] = useState<string | null>(null);
   const [accepted, setAccepted] = useState<ProviderDescription | null>(null);
   const [finishing, setFinishing] = useState(false);
+  // The automatic rename to the signed-in email, so Done can wait for it.
+  const naming = useRef<Promise<ProviderAccountRecord> | null>(null);
 
   const check = useSignInCheck(
     harness,
@@ -304,6 +319,7 @@ export function AddAccountDialog({
     setRejected(null);
     setAccepted(null);
     setFinishing(false);
+    naming.current = null;
   }
   useEffect(() => {
     if (open) reset();
@@ -409,7 +425,8 @@ export function AddAccountDialog({
     check.phase === "signed-in" ? check.description.identity.email : null;
   useEffect(() => {
     if (!account || !signedEmail || name.trim()) return;
-    if (account.spec.label !== signedEmail) void rename(account, signedEmail);
+    if (account.spec.label !== signedEmail)
+      naming.current = rename(account, signedEmail);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedEmail]);
 
@@ -448,9 +465,12 @@ export function AddAccountDialog({
       return;
     }
     setAccount(saved);
+    // What was known about this login was for the key it had before.
+    forgetDescription(bridge, harness, saved.spec.id);
     const entry = await describeProvider(bridge, harness, saved.spec.id, true);
     setChecking(false);
-    const state = entry.data?.identity.state;
+    // Only an answer for this key counts, never an old one beside an error.
+    const state = entry.error ? undefined : entry.data?.identity.state;
     if (state === "signed-in" || state === "unknown") {
       setAccepted(entry.data);
       setStep("keyReady");
@@ -463,29 +483,36 @@ export function AddAccountDialog({
     }
   }
 
+  /** False when the account could not be removed and is still saved. */
   async function discard() {
-    if (!account) return;
-    await store.mutate(
+    if (!account) return true;
+    const removed = await store.mutate(
       "provider.accounts.remove",
       { id: account.spec.id, expectedRevision: account.revision },
       `account.remove:${account.spec.id}:${account.revision}`,
     );
+    if (!removed) {
+      reload();
+      return false;
+    }
     setAccount(null);
     setDraftId(uuid());
     reload();
+    return true;
   }
 
   async function dismiss() {
     if (busy) return;
+    if (!settled) {
+      if (!(await discard())) return;
+    } else reload();
     setTerminal(null);
-    if (!settled) await discard();
-    else reload();
     onClose();
   }
 
   async function back() {
     if (busy) return;
-    await discard();
+    if (!(await discard())) return;
     setStep("choose");
     setRejected(null);
   }
@@ -493,13 +520,18 @@ export function AddAccountDialog({
   async function finish() {
     if (!account) return;
     setFinishing(true);
+    // An automatic rename still in flight settles first, so the name entered
+    // here is saved against the record it produced.
+    const pending = naming.current;
+    naming.current = null;
+    const current = (pending ? await pending : null) ?? account;
     const wanted = step === "subscription" ? name.trim() || signedEmail : null;
     const record =
-      wanted && wanted !== account.spec.label
-        ? await rename(account, wanted)
-        : account;
-    if (useItNow && chooses)
-      await store.mutate(
+      wanted && wanted !== current.spec.label
+        ? await rename(current, wanted)
+        : current;
+    if (useItNow && chooses) {
+      const pinned = await store.mutate(
         "provider.accounts.policy",
         {
           provider: harness,
@@ -510,6 +542,13 @@ export function AddAccountDialog({
         },
         `account.policy:${harness}:${policy.revision}`,
       );
+      if (!pinned) {
+        // The routing did not change; stay so the owner can try again.
+        setFinishing(false);
+        reload();
+        return;
+      }
+    }
     setTerminal(null);
     setFinishing(false);
     reload();

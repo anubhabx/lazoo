@@ -864,6 +864,18 @@ export interface SkillOutcome {
   error: ExtensionErrorBody | null;
   backupDirectory: string;
   requiresProviderRestart: boolean;
+  /** `skill.adopt` only: folders of originals it set aside rather than deleted. */
+  keptBackups?: string[];
+}
+
+/** One skill in a `skill.adopt` call. */
+export interface SkillAdoptItem {
+  name: string;
+  /** The real folder whose content the library keeps. */
+  path: string;
+  checksum: string;
+  /** The checksum of every copy of this name that was listed, the kept one included. */
+  seen: string[];
 }
 
 export interface SkillMutationResult {

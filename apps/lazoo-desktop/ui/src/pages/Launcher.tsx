@@ -131,6 +131,11 @@ export function LauncherPage() {
     ? (state.conversations?.conversations ?? []).slice(0, 6)
     : [];
   const ready = Boolean(text.trim()) && Boolean(selected?.startable);
+  // A blocked Start says this, which the recovery actions below already say.
+  const blockedReason =
+    selected && !selected.startable
+      ? (selected.blockingReason ?? "This lead cannot start right now.")
+      : null;
 
   return (
     <section className="launcher" aria-label="New work">
@@ -200,13 +205,17 @@ export function LauncherPage() {
         </div>
 
         <p className="launcher__truth" aria-live="polite">
-          {validation ? <span className="warn">{validation}</span> : null}
+          {validation && !(selected && validation === blockedReason) ? (
+            <span className="warn">{validation}</span>
+          ) : null}
           {state.composerError ? (
             <span className="warn">
               {state.composerError.code}: {state.composerError.message}
             </span>
           ) : null}
-          {selected && !validation && !state.composerError ? (
+          {selected &&
+          !state.composerError &&
+          (!selected.startable || !validation) ? (
             !selected.startable ? (
               <BlockedLead lead={selected} />
             ) : (
@@ -391,13 +400,23 @@ function BlockedLead({ lead }: { lead: LeadCandidate }) {
       "provider.accounts.verify",
       { provider: lead.provider, model: lead.model },
       verify,
-    )) as { routeVerified: boolean } | null;
+    )) as { modelAnswered: boolean; routeVerified: boolean } | null;
     if (result && !result.routeVerified)
-      store.toast({
-        tone: "error",
-        title: `${harness} did not answer`,
-        detail: "Check that it is signed in and that the model is available.",
-      });
+      store.toast(
+        result.modelAnswered
+          ? {
+              tone: "error",
+              title: `${harness} answered, but the check was not saved`,
+              detail:
+                "The account in use changed, or the result could not be saved. Check it again.",
+            }
+          : {
+              tone: "error",
+              title: `${harness} did not answer`,
+              detail:
+                "Check that it is signed in and that the model is available.",
+            },
+      );
   }
 
   if (lead.availability === "unverified")
