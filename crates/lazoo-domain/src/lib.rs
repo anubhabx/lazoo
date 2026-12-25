@@ -4,6 +4,7 @@ mod delivery;
 mod employee;
 mod inbox;
 mod incident;
+mod launch;
 mod message;
 mod project;
 mod roster;
@@ -49,6 +50,7 @@ pub use incident::{
     validate_incident_list_limit, validate_incident_text, validate_incident_threshold,
     validate_incident_title,
 };
+pub use launch::{LaunchFlagError, MAX_LAUNCH_FLAG_CHARS, MAX_LAUNCH_FLAGS, validate_launch_flags};
 pub use message::{
     MessageValidationError, retry_delay_seconds, validate_acknowledgement, validate_max_attempts,
     validate_message_command_key, validate_message_content, validate_message_failure,
