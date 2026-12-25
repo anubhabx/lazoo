@@ -1250,6 +1250,7 @@ fn thread_start_params(request: &SessionRequest) -> Result<Value, ProviderError>
     );
     insert_optional(&mut params, "model", request.model.as_deref());
     insert_approval_policy(&mut params, request.permission_mode.as_deref())?;
+    insert_thread_sandbox(&mut params, request);
     if !request.tools.is_empty() {
         // Codex forwards dynamic tool names to the Responses API, which rejects dots; failing
         // here names the offending tool instead of a generic session-start failure.
@@ -1303,6 +1304,7 @@ fn thread_resume_params(
     );
     insert_optional(&mut params, "model", request.model.as_deref());
     insert_approval_policy(&mut params, request.permission_mode.as_deref())?;
+    insert_thread_sandbox(&mut params, request);
     Ok(Value::Object(params))
 }
 
@@ -1330,6 +1332,19 @@ fn turn_start_params(
             .as_deref()
             .or(session.permission_mode.as_deref()),
     )?;
+    if request.full_access() {
+        params.insert(
+            "sandboxPolicy".to_owned(),
+            json!({"type": "dangerFullAccess"}),
+        );
+    } else if session.full_access() {
+        // The thread itself has no sandbox and Codex keeps a turn's policy for later turns, so a
+        // narrower turn has to state its own.
+        params.insert(
+            "sandboxPolicy".to_owned(),
+            json!({"type": "workspaceWrite", "networkAccess": false}),
+        );
+    }
     if request.read_only {
         // Pinned app-server v0.155.1 accepts a per-turn read-only sandbox with networking
         // disabled. `untrusted` preserves native approval routing for any action that remains.
@@ -1351,6 +1366,13 @@ fn insert_optional(params: &mut Map<String, Value>, key: &str, value: Option<&st
     }
 }
 
+/// Only full access names a sandbox; every other mode keeps the one Codex is configured with.
+fn insert_thread_sandbox(params: &mut Map<String, Value>, request: &SessionRequest) {
+    if request.full_access() {
+        params.insert("sandbox".to_owned(), json!("danger-full-access"));
+    }
+}
+
 fn insert_approval_policy(
     params: &mut Map<String, Value>,
     mode: Option<&str>,
@@ -1360,7 +1382,7 @@ fn insert_approval_policy(
     };
     let policy = match mode {
         "ask" | "default" | "on-request" | "accept-edits" | "acceptEdits" => "on-request",
-        "auto" | "never" => "never",
+        "auto" | "never" | "full-access" => "never",
         "untrusted" => "untrusted",
         _ => {
             return Err(ProviderError::Protocol(format!(

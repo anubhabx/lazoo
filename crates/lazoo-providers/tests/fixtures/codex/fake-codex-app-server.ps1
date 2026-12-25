@@ -36,6 +36,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             Write-Message @{ id = $message.id; result = @{ thread = @{ id = 'thread-1' } } }
         }
         'thread/resume' {
+            $message.params | ConvertTo-Json -Depth 20 -Compress |
+                Set-Content -LiteralPath (Join-Path (Get-Location) 'fake-codex-thread-resume.json') -Encoding utf8
             Write-Message @{ id = $message.id; result = @{ thread = @{ id = 'thread-1' } } }
         }
         'thread/read' {
