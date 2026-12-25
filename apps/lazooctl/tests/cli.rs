@@ -1780,3 +1780,37 @@ fn skill_adopt_needs_all_or_names_and_keeps_the_newest_copy_unless_told_otherwis
         "skill.list"
     );
 }
+
+#[test]
+fn launch_flags_after_the_separator_are_sent_as_written() {
+    let cli = Cli::try_parse_from([
+        "lazooctl",
+        "provider",
+        "launch",
+        "set",
+        "codex",
+        "--expected-revision",
+        "2",
+        "--",
+        "--strict-config",
+        "--enable",
+        "a b",
+    ])
+    .unwrap();
+    let (method, params, _) = command_request(&cli.command);
+    assert_eq!(method, "provider.launch.set");
+    assert_eq!(
+        params,
+        serde_json::json!({
+            "provider": "codex",
+            "args": ["--strict-config", "--enable", "a b"],
+            "expectedRevision": 2
+        })
+    );
+
+    let cli =
+        Cli::try_parse_from(["lazooctl", "provider", "launch", "show", "claude-code"]).unwrap();
+    let (method, params, _) = command_request(&cli.command);
+    assert_eq!(method, "provider.launch.show");
+    assert_eq!(params, serde_json::json!({"provider": "claude-code"}));
+}
