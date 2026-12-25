@@ -1091,6 +1091,9 @@ mod tests {
     async fn bridge_logs_each_refused_route_once_per_connection_without_its_query() {
         let log = Log::default();
         let writer = log.clone();
+        // With a single subscriber, tracing asks only the thread that first reaches a log call whether
+        // anyone listens, and keeps a "no" from another test's thread. With two it asks them all.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         // Thread-local: this runtime has one thread, so the bridge's tasks log here too.
         let _guard = tracing::subscriber::set_default(
             tracing_subscriber::fmt()
