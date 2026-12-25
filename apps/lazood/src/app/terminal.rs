@@ -26,6 +26,8 @@ use super::App;
 #[path = "terminal/native_view.rs"]
 mod native_view;
 
+/// Terminals that own a process. A borrowed view starts none, and a session has at most one, so
+/// views are bounded by the sessions themselves.
 const MAX_TERMINALS: usize = 8;
 /// Said both for a harness that has no terminal view and for one whose process has gone.
 const VIEW_UNAVAILABLE: &str =
@@ -451,21 +453,6 @@ impl App {
             }
             return Ok(existing.last.clone());
         }
-        let active = state
-            .sessions
-            .values()
-            .map(|terminal| {
-                terminal
-                    .exit_status()
-                    .map_err(|error| terminal_error(&error))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|status| status.live)
-            .count();
-        if active + state.reservations.len() >= MAX_TERMINALS {
-            return Err("terminal limit reached".into());
-        }
         if state.command_keys.len() + state.reservations.len() >= MAX_COMMAND_KEYS {
             evict_one_dead(&mut state)?;
         }
@@ -534,6 +521,7 @@ impl App {
                 let active = state
                     .sessions
                     .values()
+                    .filter(|terminal| terminal.ownership != TerminalOwnership::Borrowed)
                     .map(|terminal| {
                         terminal
                             .exit_status()
@@ -1518,52 +1506,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn borrowed_open_counts_pending_owned_open_against_the_shared_terminal_limit() {
+    async fn borrowed_views_leave_the_terminal_limit_to_terminals_that_own_a_process() {
         let (_temporary, app) = test_app();
-        let mut canonical = Vec::new();
-        for index in 0..(MAX_TERMINALS - 1) {
-            let session = TerminalSession::spawn(
-                TerminalCommand::new(
-                    r"C:\Windows\System32\cmd.exe",
-                    std::env::current_dir().unwrap(),
-                    80,
-                    25,
-                )
-                .args(["/Q", "/K"]),
+        let canonical = TerminalSession::spawn(
+            TerminalCommand::new(
+                r"C:\Windows\System32\cmd.exe",
+                std::env::current_dir().unwrap(),
+                80,
+                25,
             )
-            .unwrap();
+            .args(["/Q", "/K"]),
+        )
+        .unwrap();
+        for index in 0..=MAX_TERMINALS {
             app.terminal_open_borrowed(
-                command(&format!("borrowed-capacity-{index}")),
-                session.view(),
+                command(&format!("borrowed-{index}")),
+                canonical.view(),
                 None,
             )
             .await
             .unwrap();
-            canonical.push(session);
         }
-        {
-            let mut state = app.terminals.lock().await;
-            let (outcome, _receiver) = watch::channel(None);
-            state.reservations.insert(
-                "pending-owned-open".to_owned(),
-                Reservation {
-                    body: command("pending-owned-open"),
-                    outcome,
-                },
-            );
+        for index in 0..MAX_TERMINALS {
+            app.terminal_open(command(&format!("owned-{index}")))
+                .await
+                .unwrap();
         }
-        let rejected = app
-            .terminal_open_borrowed(
-                command("borrowed-capacity-rejected"),
-                canonical[0].view(),
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(rejected, "terminal limit reached");
-        for session in canonical {
-            session.stop().unwrap();
-        }
+        let rejected = app.terminal_open(command("owned-rejected")).await;
+        assert_eq!(rejected.unwrap_err(), "terminal limit reached");
+        app.terminals.lock().await.sessions.clear();
+        canonical.stop().unwrap();
     }
 
     #[tokio::test]
