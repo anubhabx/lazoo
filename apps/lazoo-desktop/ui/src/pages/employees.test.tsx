@@ -123,6 +123,29 @@ describe("Employees", () => {
     expect(bridge.callsTo("employee.list").length).toBeGreaterThan(1);
   });
 
+  test("full access is offered with a line that says what it means", async () => {
+    const bridge = mount();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit forge" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit forge" });
+    const help =
+      /runs commands and changes any file on this computer without asking, with no sandbox/i;
+    expect(within(dialog).queryByText(help)).not.toBeInTheDocument();
+    await user.selectOptions(
+      within(dialog).getByLabelText("Authority ceiling"),
+      "Full access",
+    );
+    expect(within(dialog).getByText(help)).toBeInTheDocument();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(bridge.callsTo("employee.update")[0]).toMatchObject({
+        authorityMode: "full-access",
+      }),
+    );
+  });
+
   test("a save that finishes late does not close another employee's form", async () => {
     const other: EmployeeRecord = { ...employee, id: "emp-2", name: "pixel" };
     const bridge = mount([employee, other]);

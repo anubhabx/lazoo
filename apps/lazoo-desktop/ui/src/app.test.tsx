@@ -4,6 +4,7 @@ import axe from "axe-core";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { App } from "./App";
+import type { AuthorityMode } from "./lib/protocol";
 import { Store } from "./lib/store";
 import { createFakeBridge, type FakeBridge } from "./test/fakeBridge";
 import {
@@ -178,6 +179,30 @@ describe("shell", () => {
       screen.getByText(/led your last conversation here/),
     ).toBeInTheDocument();
     await expectNoSeriousViolations(container);
+  });
+
+  test("full access is named and explained where a request's authority is picked", async () => {
+    const help =
+      /runs commands and changes any file on this computer without asking, with no sandbox/i;
+    const bridge = scripted();
+    const lead = {
+      ...launcher().leads[0]!,
+      authorityModes: ["ask", "full-access"] as AuthorityMode[],
+    };
+    bridge.on("workspace.launcher", launcher({ leads: [lead] }));
+    const user = userEvent.setup();
+    mount(bridge);
+    const start = await screen.findByLabelText("Authority");
+    expect(start).toHaveValue("ask");
+    expect(screen.queryByText(help)).not.toBeInTheDocument();
+    await user.selectOptions(start, "Full access");
+    expect(screen.getByText(help)).toBeInTheDocument();
+
+    await user.click(await screen.findByText("fix flaky daemon test"));
+    const request = await screen.findByLabelText("Authority for this request");
+    expect(screen.queryByText(help)).not.toBeInTheDocument();
+    await user.selectOptions(request, "Full access");
+    expect(screen.getByText(help)).toBeInTheDocument();
   });
 
   test("a blocked lead cannot start and the first blocking reason is shown", async () => {
@@ -757,6 +782,13 @@ describe("first-run setup", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Edit atlas" }),
     );
+    await user.selectOptions(
+      within(dialog).getByLabelText("Authority ceiling"),
+      "Full access",
+    );
+    expect(
+      within(dialog).getByText(/without asking, with no sandbox/),
+    ).toBeInTheDocument();
     const name = await within(dialog).findByLabelText("Name");
     await user.clear(name);
     await user.type(name, "orion");

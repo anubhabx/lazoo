@@ -6,7 +6,7 @@ import type {
   EmployeeRecord,
   ProjectRecord,
 } from "../../lib/protocol";
-import { authorityLabel, relativeTime } from "../../lib/util";
+import { FULL_ACCESS_HELP, authorityLabel, relativeTime } from "../../lib/util";
 import { describeSchedule } from "../../lib/workflows/schedule";
 import {
   NODE_CATALOG,
@@ -36,6 +36,7 @@ export const AUTHORITY_MEANING: Record<AuthorityMode, string> = {
   ask: "Commands, file changes and delegation wait for you.",
   "self-decision": "In-scope work proceeds; scope expansions wait for you.",
   "full-autonomy": "The agent and its workers proceed without approvals.",
+  "full-access": FULL_ACCESS_HELP,
 };
 
 export const CONDITION_OPS: {

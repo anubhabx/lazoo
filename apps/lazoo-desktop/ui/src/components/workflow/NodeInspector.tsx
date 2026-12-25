@@ -4,7 +4,7 @@ import { Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 
 import type { AuthorityMode } from "../../lib/protocol";
-import { authorityLabel, providerLabel } from "../../lib/util";
+import { AUTHORITY_MODES, authorityLabel, providerLabel } from "../../lib/util";
 import { describeSchedule, nextFire } from "../../lib/workflows/schedule";
 import {
   NODE_CATALOG,
@@ -18,7 +18,6 @@ import { AUTHORITY_MEANING, CONDITION_OPS, plural } from "./model";
 import { useMinute } from "./useMinute";
 import { KindTile } from "./WorkflowNode";
 
-const AUTHORITIES: AuthorityMode[] = ["ask", "self-decision", "full-autonomy"];
 /** Monday first: [label, full name, day number with 0 = Sunday]. */
 const WEEK: [string, string, number][] = [
   ["M", "Monday", 1],
@@ -389,7 +388,7 @@ function AgentForm({
             onConfig({ authority: event.target.value as AuthorityMode })
           }
         >
-          {AUTHORITIES.map((mode) => (
+          {AUTHORITY_MODES.map((mode) => (
             <option key={mode} value={mode}>
               {authorityLabel(mode)}
             </option>

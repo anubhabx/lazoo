@@ -2,6 +2,7 @@
 // Pure data; no React, no I/O. The desktop only stores the JSON (workflows_load/save).
 
 import type { AuthorityMode } from "../protocol";
+import { AUTHORITY_MODES } from "../util";
 
 export type NodeKind =
   | "trigger.schedule"
@@ -244,7 +245,6 @@ function parseSchedule(raw: unknown): Schedule {
   return fallback;
 }
 
-const AUTHORITIES: AuthorityMode[] = ["ask", "self-decision", "full-autonomy"];
 const CONDITION_OPS = [
   "contains",
   "not-contains",
@@ -260,7 +260,9 @@ function parseConfig(kind: NodeKind, raw: unknown): NodeConfigs[NodeKind] {
     case "trigger.manual":
       return {};
     case "agent.prompt": {
-      const authority = AUTHORITIES.find((mode) => mode === config.authority);
+      const authority = AUTHORITY_MODES.find(
+        (mode) => mode === config.authority,
+      );
       return {
         employeeId:
           typeof config.employeeId === "string" ? config.employeeId : null,

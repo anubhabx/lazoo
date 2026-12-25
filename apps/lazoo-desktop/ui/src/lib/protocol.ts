@@ -4,7 +4,8 @@
 export type Uuid = string;
 export type Timestamp = string;
 
-export type AuthorityMode = "ask" | "self-decision" | "full-autonomy";
+export type AuthorityMode =
+  "ask" | "self-decision" | "full-autonomy" | "full-access";
 export type CheckoutMode = "isolated" | "lead-main";
 export type EmployeeCheckoutPolicy = "isolated" | "read-only";
 export type ActivationPolicy = "manual" | "notice-turns";
