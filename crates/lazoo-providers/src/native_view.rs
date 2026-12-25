@@ -5,6 +5,7 @@
 //! intentionally not serializable: launch overlays can contain bearer capabilities.
 
 use std::{
+    collections::HashSet,
     fmt,
     sync::{
         Arc,
@@ -17,6 +18,19 @@ use lazoo_runtime::{TerminalSession, TerminalView};
 use tokio::sync::watch;
 
 use crate::CommandSpec;
+
+/// Names a bridge refused on one viewer connection, so that each is logged once.
+// ponytail: 32 names of at most 96 characters; later new names are refused without a log line.
+#[derive(Default)]
+pub(crate) struct Refusals(HashSet<String>);
+
+impl Refusals {
+    /// The name to log, the first time this connection is refused it.
+    pub(crate) fn first(&mut self, name: &str) -> Option<String> {
+        let name = name.chars().take(96).collect::<String>();
+        (self.0.len() < 32 && self.0.insert(name.clone())).then_some(name)
+    }
+}
 
 /// Private terminal-launch data. It deliberately has no serialization implementation.
 pub enum NativeViewLaunchDescriptor {

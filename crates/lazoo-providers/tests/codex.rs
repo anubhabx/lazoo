@@ -616,7 +616,8 @@ async fn native_view_request(
         .await
         .unwrap();
     loop {
-        let message = tokio::time::timeout(Duration::from_secs(2), viewer.next())
+        // The fixture needs a few seconds to write its MiB-sized replies.
+        let message = tokio::time::timeout(Duration::from_secs(10), viewer.next())
             .await
             .unwrap()
             .unwrap()
@@ -1176,6 +1177,131 @@ async fn native_view_close_terminates_a_nonreading_viewer() {
             .is_ok()
     );
     session.stop().await.unwrap();
+}
+
+async fn open_viewer(
+    session: &dyn ProviderSession,
+) -> (
+    lazoo_providers::NativeViewLease,
+    WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+) {
+    let lease = session.open_native_view().await.unwrap().unwrap();
+    let descriptor = lease.launch_descriptor();
+    let token = descriptor.command().env[&OsString::from("LAZOO_NATIVE_VIEW_TOKEN")]
+        .to_string_lossy()
+        .into_owned();
+    let (viewer, _) = connect_async(native_view_request_with_token(&descriptor, &token))
+        .await
+        .unwrap();
+    (lease, viewer)
+}
+
+/// A hook that needs review puts a blocking prompt in front of the read-only viewer.
+#[tokio::test]
+async fn native_view_lists_only_hooks_that_need_no_review() {
+    ensure_session_host();
+    let temporary = tempdir().unwrap();
+    let session = CodexAdapter::with_executable(fake_codex())
+        .start(&SessionRequest::new(temporary.path()))
+        .await
+        .unwrap();
+    fs::write(temporary.path().join("view-hooks"), "").unwrap();
+    let (lease, mut viewer) = open_viewer(&session).await;
+
+    let reply = native_view_request(
+        &mut viewer,
+        1,
+        "hooks/list",
+        json!({"cwds":[temporary.path().to_string_lossy()]}),
+    )
+    .await;
+    let entry = &reply["result"]["data"][0];
+    let keys = entry["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hook| hook["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, ["trusted-hook", "managed-hook"], "{reply}");
+    assert_eq!(entry["warnings"], json!(["kept"]), "{reply}");
+
+    lease.close();
+    session.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_view_delivers_long_history_and_survives_an_oversized_reply() {
+    ensure_session_host();
+    let temporary = tempdir().unwrap();
+    let session = CodexAdapter::with_executable(fake_codex())
+        .start(&SessionRequest::new(temporary.path()))
+        .await
+        .unwrap();
+    session
+        .turn(&TurnRequest::new("persist history"))
+        .await
+        .unwrap();
+    let (lease, mut viewer) = open_viewer(&session).await;
+    let params = json!({"threadId":"thread-1","limit":100});
+
+    // Past the viewer's own send limit, past the controller's line limit, and near the reply limit.
+    for (id, bytes) in [
+        (1_u64, 300 * 1024),
+        (2, 600 * 1024),
+        (3, 8 * 1024 * 1024 - 1024),
+    ] {
+        fs::write(
+            temporary.path().join("view-history-bytes"),
+            bytes.to_string(),
+        )
+        .unwrap();
+        let reply = native_view_request(&mut viewer, id, "thread/turns/list", params.clone()).await;
+        let text = reply["result"]["data"][0]["text"].as_str().map(str::len);
+        assert_eq!(text, Some(bytes), "{}", reply["error"]);
+    }
+    fs::write(temporary.path().join("oversized-view-history"), "").unwrap();
+    let refused = native_view_request(&mut viewer, 4, "thread/turns/list", params).await;
+    assert_eq!(refused["error"]["code"], -32001, "{}", refused["error"]);
+    let after = native_view_request(&mut viewer, 5, "initialize", json!({})).await;
+    assert_eq!(after["result"]["userAgent"], "fake-codex-app-server");
+
+    lease.close();
+    session.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_view_logs_each_refused_method_once_without_its_params() {
+    ensure_session_host();
+    let log = ExitLog::default();
+    let writer = log.clone();
+    // Thread-local: this runtime has one thread, so the bridge's tasks log here too.
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let temporary = tempdir().unwrap();
+    let session = CodexAdapter::with_executable(fake_codex())
+        .start(&SessionRequest::new(temporary.path()))
+        .await
+        .unwrap();
+    let (lease, mut viewer) = open_viewer(&session).await;
+    for (id, method) in [(1, "plugin/list"), (2, "plugin/list"), (3, "turn/start")] {
+        let reply =
+            native_view_request(&mut viewer, id, method, json!({"note":"not-for-the-log"})).await;
+        assert_eq!(reply["error"]["code"], -32001, "{reply}");
+    }
+    lease.close();
+    session.stop().await.unwrap();
+
+    let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    for method in ["plugin/list", "turn/start"] {
+        let needle = format!("\"method\":\"{method}\"");
+        assert_eq!(output.matches(&needle).count(), 1, "{output}");
+    }
+    assert!(!output.contains("not-for-the-log"), "{output}");
 }
 
 #[test]

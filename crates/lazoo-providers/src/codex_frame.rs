@@ -3,6 +3,9 @@
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 pub(super) const MAX_LINE_BYTES: usize = 512 * 1024;
+/// A reply to a viewer's read carries conversation history, so it may be longer than a controller
+/// frame. One viewer read is in flight at a time.
+pub(super) const MAX_VIEW_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) enum BrokerLine {
     Message(Vec<u8>),
@@ -27,6 +30,11 @@ struct EnvelopeProbe {
 }
 
 impl EnvelopeProbe {
+    /// Correlation may follow the body, so an envelope is a candidate until it shows otherwise.
+    fn may_be_view_response(&self) -> bool {
+        !self.has_method && self.id.as_deref().is_none_or(|id| id.starts_with("view:"))
+    }
+
     fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             if self.in_string {
@@ -80,10 +88,12 @@ pub(super) async fn read_broker_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
 ) -> std::io::Result<Option<BrokerLine>> {
     let mut line = Vec::new();
-    let mut probe = None;
+    let mut probe: Option<EnvelopeProbe> = None;
+    let mut dropped = false;
     loop {
         let buffer = reader.fill_buf().await?;
         if buffer.is_empty() {
+            // An over-long line without its newline was cut off, whoever it was for.
             return Ok(match probe {
                 Some(EnvelopeProbe { id, has_method, .. }) => {
                     Some(BrokerLine::Oversized { id, has_method })
@@ -98,21 +108,33 @@ pub(super) async fn read_broker_line<R: AsyncBufRead + Unpin>(
         if probe.is_none() && line.len().saturating_add(content.len()) > MAX_LINE_BYTES {
             let mut envelope = EnvelopeProbe::default();
             envelope.feed(&line);
-            line.clear();
             probe = Some(envelope);
         }
         if let Some(probe) = &mut probe {
             probe.feed(content);
-        } else {
-            line.extend_from_slice(content);
+        }
+        if !dropped {
+            let limit = match &probe {
+                Some(probe) if !probe.may_be_view_response() => MAX_LINE_BYTES,
+                _ => MAX_VIEW_RESPONSE_BYTES,
+            };
+            if line.len().saturating_add(content.len()) > limit {
+                line = Vec::new();
+                dropped = true;
+            } else {
+                line.extend_from_slice(content);
+            }
         }
         reader.consume(consumed);
         if newline.is_some() {
             return Ok(Some(match probe {
-                Some(EnvelopeProbe { id, has_method, .. }) => {
-                    BrokerLine::Oversized { id, has_method }
+                Some(probe) if dropped || probe.id.is_none() || !probe.may_be_view_response() => {
+                    BrokerLine::Oversized {
+                        id: probe.id,
+                        has_method: probe.has_method,
+                    }
                 }
-                None => BrokerLine::Message(line),
+                _ => BrokerLine::Message(line),
             }));
         }
     }
@@ -122,9 +144,36 @@ pub(super) async fn read_broker_line<R: AsyncBufRead + Unpin>(
 mod tests {
     use super::*;
 
+    /// Only a reply to a viewer's read may be longer than a controller frame.
+    #[tokio::test]
+    async fn a_viewer_response_may_be_longer_than_a_controller_frame() {
+        let text = "x".repeat(600 * 1024);
+        for (frame, retained) in [
+            (format!(r#"{{"id":"view:7","result":"{text}"}}"#), true),
+            (format!(r#"{{"result":"{text}","id":"view:7"}}"#), true),
+            (format!(r#"{{"id":"7","result":"{text}"}}"#), false),
+            (format!(r#"{{"result":"{text}","id":"7"}}"#), false),
+            (
+                format!(r#"{{"method":"turn/completed","params":"{text}"}}"#),
+                false,
+            ),
+        ] {
+            let bytes = format!("{frame}\n");
+            let mut reader = tokio::io::BufReader::new(bytes.as_bytes());
+            let line = read_broker_line(&mut reader).await.unwrap().unwrap();
+            assert_eq!(
+                matches!(&line, BrokerLine::Message(line) if line.len() == frame.len()),
+                retained,
+                "{}",
+                &frame[..40]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn oversized_envelopes_preserve_top_level_correlation_and_next_frame() {
-        let body = serde_json::json!({"nested": [{"id":"spoof","method":"spoof"}], "text":"\\\"界".repeat(MAX_LINE_BYTES)}).to_string();
+        // Seven encoded bytes per repeat: past both limits.
+        let body = serde_json::json!({"nested": [{"id":"spoof","method":"spoof"}], "text":"\\\"界".repeat(MAX_VIEW_RESPONSE_BYTES / 4)}).to_string();
         for frame in [
             format!(r#"{{"id":"view:7","result":{body}}}"#),
             format!(r#"{{"result":{body},"id":"view:7"}}"#),
