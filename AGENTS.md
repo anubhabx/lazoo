@@ -21,7 +21,7 @@ These rules apply to every agent that changes this repository, whichever harness
 | Ponytail | During all implementation. Take the smallest change that fixes the root cause. |
 | Superpowers | Planning, subagent-driven development (SDD) and test-driven development (TDD). |
 
-If one is unavailable, say so in the PR and follow its intent by hand.
+If one is unavailable, say so before starting any work, and never ignore or find a workaround.
 
 This means:
 
