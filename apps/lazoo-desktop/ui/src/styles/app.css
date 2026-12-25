@@ -1022,7 +1022,6 @@ kbd,
 .terminal-host {
   position: absolute;
   inset: 0;
-  padding: 10px 6px 6px 14px;
   opacity: 0;
 }
 
@@ -1030,9 +1029,16 @@ kbd,
   opacity: 1;
 }
 
-.terminal-host .xterm,
-.terminal-host .xterm-viewport {
+/* The fit addon subtracts this padding, but not padding on the host. */
+.terminal-host .xterm {
   height: 100%;
+  padding: 10px 6px 6px 14px;
+}
+
+/* xterm paints this black with a native scrollbar, which shows around the last row. */
+.terminal-host .xterm-viewport {
+  overflow: hidden;
+  background-color: transparent;
 }
 
 .terminal-note {

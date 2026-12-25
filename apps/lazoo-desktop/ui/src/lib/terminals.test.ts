@@ -2,6 +2,7 @@ import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { createFakeBridge, type FakeBridge } from "../test/fakeBridge";
+import "../styles/app.css";
 import type { TerminalFrame, TerminalRecord } from "./protocol";
 import { TerminalManager } from "./terminals";
 
@@ -222,4 +223,16 @@ it("fits again when WebGL takes over, because its cells have another width", asy
   await vi.waitFor(() => expect(entry.fit.fit).toHaveBeenCalledTimes(2));
   container.remove();
   vi.unstubAllGlobals();
+});
+
+it("keeps the space around a terminal on the terminal, where fitting subtracts it", () => {
+  const host = document.createElement("div");
+  host.className = "terminal-host";
+  const terminal = host.appendChild(document.createElement("div"));
+  terminal.className = "xterm";
+  document.body.append(host);
+  // The fit addon reads the host's full width, so padding here would add columns that do not fit.
+  expect(parseInt(getComputedStyle(host).paddingRight) || 0).toBe(0);
+  expect(getComputedStyle(terminal).paddingRight).toBe("6px");
+  host.remove();
 });
