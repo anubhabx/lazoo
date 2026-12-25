@@ -10,6 +10,7 @@ mod extensions;
 mod idle;
 mod inbox;
 mod incident;
+mod launch;
 mod memory;
 mod memory_context;
 mod memory_worker;
@@ -437,6 +438,8 @@ impl App {
             "events.list" => self.list_events(request.params),
             "desktop.snapshot" => self.desktop_snapshot(&request.params),
             "provider.list" => self.provider_list(&request.params),
+            "provider.launch.show" => self.provider_launch_show(request.params),
+            "provider.launch.set" => self.provider_launch_set(request.params),
             "provider.accounts.list" => self.account_list(&request.params).await,
             "provider.accounts.usage" => self.account_usage(request.params).await,
             "provider.accounts.preferences" => self.account_preferences(request.params),
@@ -744,11 +747,17 @@ impl App {
         let _account_route = self
             .prepare_session_account(account_binding.id, provider, &mut request)
             .await?;
+        request.extra_args = self.launch_flags(provider)?;
         let session = self
             .session_backend
             .start(provider, &request)
             .await
-            .map_err(provider_error)?;
+            .map_err(|error| {
+                let mut failure = provider_error(error);
+                failure.message =
+                    launch::with_launch_flags_hint(provider, &request.extra_args, failure.message);
+                failure
+            })?;
         let session_id = session.id();
         let turn = timeout(
             Duration::from_secs(60),
@@ -1180,6 +1189,23 @@ impl App {
             session_request = session_request.resume(native_session_id);
         }
 
+        session_request.extra_args = match self.launch_flags(provider) {
+            Ok(flags) => flags,
+            Err(error) => {
+                self.record_session_failure(
+                    session_id,
+                    starting.session.revision,
+                    "LZ-SESSION-START-FAILED",
+                    &error.message,
+                )?;
+                return Err(session_failure(
+                    "LZ-SESSION-START-FAILED",
+                    &error.message,
+                    session_id,
+                ));
+            }
+        };
+
         let route = self
             .prepare_session_account(session_id, provider, &mut session_request)
             .await;
@@ -1201,7 +1227,11 @@ impl App {
             Err(error) => {
                 // Provider diagnostics stay out of the RPC error and the ledger; the log keeps them.
                 tracing::warn!(%error, %session_id, "provider session start failed");
-                let message = start_failure_message(&error);
+                let message = launch::with_launch_flags_hint(
+                    provider,
+                    &session_request.extra_args,
+                    start_failure_message(&error),
+                );
                 self.record_session_failure(
                     session_id,
                     starting.session.revision,

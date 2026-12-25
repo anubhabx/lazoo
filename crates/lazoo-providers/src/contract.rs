@@ -76,20 +76,28 @@ impl FromStr for ProviderKind {
 /// help: Claude `--resume`, Codex `resume`, `OpenCode` `--session`, Antigravity `--conversation`.
 /// Takeover resumes stored native history; it does not submit a model turn. `None` means no supported
 /// takeover command, or the native identity has not yet been bound by its authenticated session.
+/// `launch_flags` go where the CLI accepts them: Codex's are global, so they precede `resume`.
 #[must_use]
-pub fn attach_args(provider: ProviderKind, native_session_id: &str) -> Option<Vec<String>> {
+pub fn attach_args(
+    provider: ProviderKind,
+    native_session_id: &str,
+    launch_flags: &[String],
+) -> Option<Vec<String>> {
     if native_session_id.is_empty() || native_session_id.starts_with("pending:") {
         return None;
     }
     let id = native_session_id.to_owned();
-    match provider {
-        ProviderKind::ClaudeCode => Some(vec!["--resume".to_owned(), id]),
-        ProviderKind::Codex => Some(vec!["resume".to_owned(), id]),
-        ProviderKind::OpenCode => Some(vec!["--session".to_owned(), id]),
-        ProviderKind::GitHubCopilot => Some(vec![format!("--resume={id}")]),
-        ProviderKind::Antigravity => Some(vec!["--conversation".to_owned(), id]),
-        ProviderKind::GrokBuild => None,
-    }
+    let resume = match provider {
+        ProviderKind::ClaudeCode => vec!["--resume".to_owned(), id],
+        ProviderKind::Codex => {
+            return Some([launch_flags, &["resume".to_owned(), id]].concat());
+        }
+        ProviderKind::OpenCode => vec!["--session".to_owned(), id],
+        ProviderKind::GitHubCopilot => vec![format!("--resume={id}")],
+        ProviderKind::Antigravity => vec!["--conversation".to_owned(), id],
+        ProviderKind::GrokBuild => return None,
+    };
+    Some([&resume[..], launch_flags].concat())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
