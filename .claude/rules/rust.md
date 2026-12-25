@@ -9,7 +9,7 @@ paths:
 
 ## Where code goes
 
-- A decision that needs no I/O is a pure function in `lazoo-domain`, with table tests. The daemon calls it.
+- A product decision that needs no I/O is a pure function in `lazoo-domain`, with table tests. The daemon calls it. A check that belongs to one crate, such as terminal size limits in `lazoo-runtime`, stays there.
 - SQL lives only in `lazoo-store`. The daemon asks for an operation, not a query.
 - Direct Windows calls live in `lazoo-runtime`, in `lazoo-ipc` for pipes, or in the desktop crate when only the window needs them.
 - A new RPC gets its types in `lazoo-protocol` and its handler in the module under `apps/lazood/src/app/` that owns the concern. `app.rs` only dispatches: do not add logic there.
@@ -27,11 +27,15 @@ paths:
 ## Async, processes and state
 
 - File, SQLite and process waits do not run on the async runtime. Use `spawn_blocking`.
-- Never hold a lock across an `.await`, a process start or a database call.
+- Never hold a lock across an `.await`, a process start or a database call. The guard on the store's own connection is the one exception.
 - Every task you spawn has an owner that stops it. Every channel and buffer has a bound.
 - Every wait on something outside has a deadline and an error that names what was awaited.
 - Changes to stored state are transactions that check the expected revision. A repeated request with the same key gives the same result.
 - Write the state you intend before a side effect, so that a crash between the two can be recovered.
+
+## Tests in the same file
+
+`#[cfg(test)]` modules follow [tests.md](tests.md). Claude Code does not load it for them, so read it first.
 
 ## Schema and API changes
 

@@ -10,7 +10,7 @@ Rules for each kind of work are in `.claude/rules/`. They apply to every harness
 | [ui.md](.claude/rules/ui.md) | The desktop UI: folders, state, components, styles |
 | [rust.md](.claude/rules/rust.md) | Rust, the store, migrations, the RPC API |
 | [providers.md](.claude/rules/providers.md) | Harness adapters and native terminal views |
-| [tests.md](.claude/rules/tests.md) | Tests and acceptance scripts |
+| [tests.md](.claude/rules/tests.md) | Tests, also those inside a Rust file, and acceptance scripts |
 
 ## 1. Workflow
 
