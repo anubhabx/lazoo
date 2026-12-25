@@ -14,7 +14,7 @@ Docs-only changes may skip the gate. -->
 
 ## Checklist
 
-- [ ] Branch is named `feat/`, `fix/`, `chore/`, `docs/` or `test/`
+- [ ] Branch is named `feat/`, `fix/`, `chore/`, `docs/` or `test/` plus the issue number (`feat/1234-add-foo`)
 - [ ] Commit subjects follow conventional commits (`feat: ...`, `fix: ...`)
 - [ ] No secrets and no `artifacts/` files are included
 - [ ] Docs are updated when behavior changed
