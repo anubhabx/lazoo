@@ -438,6 +438,16 @@ export function createDevBridge(): Bridge {
         revision: 1,
         updatedAt: new Date().toISOString(),
       }),
+      "provider.launch.show": (params) => ({
+        provider: params.provider,
+        args: [],
+        revision: 0,
+      }),
+      "provider.launch.set": (params) => ({
+        provider: params.provider,
+        args: params.args,
+        revision: Number(params.expectedRevision) + 1,
+      }),
       "memory.policy.show": () => ({
         retentionDays: 30,
         quotaBytes: 1073741824,

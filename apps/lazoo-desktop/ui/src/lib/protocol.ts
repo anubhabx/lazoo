@@ -643,6 +643,13 @@ export interface NativeTrustPolicy {
   updatedAt: Timestamp;
 }
 
+/** Extra command-line arguments for one harness; revision 0 when never set. */
+export interface ProviderLaunchFlags {
+  provider: string;
+  args: string[];
+  revision: number;
+}
+
 // ---- Resources ----------------------------------------------------------
 
 export interface DaemonResources {

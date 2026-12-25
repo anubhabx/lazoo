@@ -25,6 +25,7 @@ import type {
 import { asFailure } from "../lib/bridge";
 import { Failure, useRead } from "../lib/useRead";
 import { EffortPicker, ModelPicker } from "../components/ModelPicker";
+import { LaunchFlags } from "../components/LaunchFlags";
 import { AddProjectDialog } from "../components/Rail";
 import { AccountsPage } from "./Accounts";
 import { PluginsPage } from "./Plugins";
@@ -641,7 +642,7 @@ function Harnesses() {
     <Page>
       <PageHeader
         title="Harnesses"
-        description="What Lazoo detected on this machine, and the native trust policy per harness."
+        description="What Lazoo detected on this machine, with the native trust policy and launch flags per harness."
       />
       <Failure error={providers.error} />
       <Section>
@@ -694,6 +695,18 @@ function Harnesses() {
           <TableSkeleton rows={5} />
         )}
       </Section>
+      {providers.data ? (
+        <Section
+          title="Launch flags"
+          description="One argument per line: put a value on the line after its flag. Changes apply from the next start."
+        >
+          <div className="stack">
+            {providers.data.map((entry) => (
+              <LaunchFlags key={entry.provider} provider={entry.provider} />
+            ))}
+          </div>
+        </Section>
+      ) : null}
       <Section title="Roster">
         <div className="card">
           <Failure error={roster.error} />
