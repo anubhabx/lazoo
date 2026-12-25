@@ -104,7 +104,7 @@ These limits come from the project brief and still hold:
 - Windows first, one local user.
 - Native provider sessions and terminals, not re-implemented ones.
 - Git worktrees by default for assignments that edit files.
-- Configurable authority per task: `ask`, `self-decision` or `full-autonomy`, with `ask` as the default.
+- Configurable authority per task: `ask`, `self-decision`, `full-autonomy` or `full-access` (no prompts and no sandbox), with `ask` as the default.
 - A local control plane with no network listener by default.
 - The desktop only sends actions the daemon offers it, through a fixed allowlist. It never names an executable.
 
