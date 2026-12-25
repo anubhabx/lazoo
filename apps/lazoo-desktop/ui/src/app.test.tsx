@@ -43,6 +43,8 @@ vi.mock("@xterm/xterm", () => {
     }
     write() {}
     reset() {}
+    resize() {}
+    clearTextureAtlas() {}
     dispose() {}
   }
   return { Terminal };

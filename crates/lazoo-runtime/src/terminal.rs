@@ -193,6 +193,8 @@ struct Inner {
     process: HANDLE,
     job: HANDLE,
     pty: Mutex<Option<PseudoConsole>>,
+    /// Columns and rows, changed only while `pty` is locked.
+    size: Mutex<(u16, u16)>,
     input: Mutex<Option<SyncSender<Vec<u8>>>>,
     output: Arc<Mutex<OutputRing>>,
     writer_thread: OwnedHandle,
@@ -357,6 +359,7 @@ impl TerminalSession {
                 process: process.into_raw(),
                 job: job.into_raw(),
                 pty: Mutex::new(Some(pty)),
+                size: Mutex::new((cols, rows)),
                 input: Mutex::new(Some(tx)),
                 output,
                 writer_thread,
@@ -393,6 +396,11 @@ impl TerminalSession {
                 },
             )?;
         }
+        *self
+            .inner
+            .size
+            .lock()
+            .expect("terminal size mutex poisoned") = (cols, rows);
         Ok(())
     }
     pub fn write_input(&self, bytes: impl AsRef<[u8]>) -> Result<(), TerminalError> {
@@ -475,6 +483,11 @@ impl TerminalView {
             inner: self.inner.upgrade().ok_or(TerminalError::Stopped)?,
         }
         .resize(cols, rows)
+    }
+    /// The size the retained output was last painted at, in columns and rows.
+    pub fn size(&self) -> Result<(u16, u16), TerminalError> {
+        let inner = self.inner.upgrade().ok_or(TerminalError::Stopped)?;
+        Ok(*inner.size.lock().expect("terminal size mutex poisoned"))
     }
     pub fn read_output(
         &self,

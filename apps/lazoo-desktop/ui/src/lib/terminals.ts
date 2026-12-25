@@ -35,6 +35,11 @@ export interface TerminalEntry {
   exitCode: number | null;
   gap: boolean;
   opening: boolean;
+  /** Counts adoptions; frames from an earlier stream are ignored. */
+  generation: number;
+  /** History is still being drawn at the size it was painted, so the pane must not fit yet. */
+  replaying: boolean;
+  resizing: boolean;
   inputRefused: boolean;
   error: RpcFailure | null;
   bytes: number;
@@ -42,6 +47,11 @@ export interface TerminalEntry {
 }
 
 const KEYS = "lazoo.terminal-keys";
+/** The daemon's largest read (TERMINAL_OUTPUT_MAX_BYTES); a shorter one drained the history. */
+const FULL_READ = 64 * 1024;
+const RESIZE_ATTEMPTS = 3;
+/** Both terminal weights. Without a real bold face the browser smears a fake one. */
+const TERMINAL_FONTS = ['400 13px "IBM Plex Mono"', '600 13px "IBM Plex Mono"'];
 
 // Mirrors design-system/tokens.css (slate, soft hues); xterm cannot read CSS variables.
 export const TERMINAL_THEME = {
@@ -77,6 +87,7 @@ export function createTerminal(): Terminal {
     cursorInactiveStyle: "outline",
     fontFamily: '"IBM Plex Mono", "Cascadia Mono", Consolas, monospace',
     fontSize: 13,
+    fontWeightBold: 600,
     lineHeight: 1.2,
     letterSpacing: 0,
     scrollback: 5000,
@@ -99,7 +110,20 @@ export class TerminalManager {
   constructor(
     private readonly bridge: Bridge,
     private readonly factory: () => Terminal = createTerminal,
-  ) {}
+  ) {
+    void this.loadFonts();
+  }
+
+  /** A canvas never waits for a font, so glyphs drawn before it loads must be redrawn. */
+  private async loadFonts() {
+    if (typeof document === "undefined" || !document.fonts) return;
+    await Promise.allSettled(
+      TERMINAL_FONTS.map((font) => document.fonts.load(font)),
+    );
+    this.warm?.terminal.clearTextureAtlas();
+    for (const entry of this.entries.values())
+      entry.terminal.clearTextureAtlas();
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -146,6 +170,9 @@ export class TerminalManager {
       exitCode: null,
       gap: false,
       opening: false,
+      generation: 0,
+      replaying: false,
+      resizing: false,
       inputRefused: false,
       error: null,
       bytes: 0,
@@ -153,9 +180,7 @@ export class TerminalManager {
     };
     terminal.onData((data) => void this.input(entry, data));
     terminal.onBinary((data) => void this.input(entry, data));
-    terminal.onResize(({ cols, rows }) =>
-      this.scheduleResize(entry, cols, rows),
-    );
+    terminal.onResize(() => this.scheduleResize(entry));
     this.entries.set(sessionId, entry);
     this.bump();
     return entry;
@@ -221,22 +246,20 @@ export class TerminalManager {
 
   fitSoon(entry: TerminalEntry) {
     if (typeof requestAnimationFrame !== "function") return;
-    requestAnimationFrame(() => {
-      try {
-        entry.fit.fit();
-      } catch {
-        // A hidden pane has no dimensions yet; the observer fits it when shown.
-      }
-    });
+    requestAnimationFrame(() => this.fitEntry(entry));
   }
 
   fit(sessionId: string) {
     const entry = this.entries.get(sessionId);
-    if (!entry) return;
+    if (entry) this.fitEntry(entry);
+  }
+
+  private fitEntry(entry: TerminalEntry) {
+    if (entry.replaying) return;
     try {
       entry.fit.fit();
     } catch {
-      // Ignore zero-size containers.
+      // A hidden pane has no dimensions yet; the observer fits it when shown.
     }
   }
 
@@ -258,6 +281,7 @@ export class TerminalManager {
         "session.terminal.status",
         { id: sessionId },
       );
+      if (this.entries.get(sessionId) !== entry) return status;
       entry.status = status;
       entry.statusError = null;
       const live = status.viewTerminal?.live
@@ -265,11 +289,9 @@ export class TerminalManager {
         : status.terminal?.live
           ? { record: status.terminal, kind: "attach" as const }
           : null;
-      if (live && (!entry.record || entry.record.id !== live.record.id)) {
+      // An open in flight adopts its own result.
+      if (live && !entry.opening)
         await this.adopt(entry, live.record, live.kind);
-      } else if (live && entry.record && entry.record.id === live.record.id) {
-        entry.record = live.record;
-      }
       this.bump();
       return status;
     } catch (error) {
@@ -279,13 +301,17 @@ export class TerminalManager {
     }
   }
 
-  /** Attach to a terminal the daemon already has live (reconnect). */
+  /** Attach to a terminal the daemon has live. One that already streams keeps its stream. */
   private async adopt(
     entry: TerminalEntry,
     record: TerminalRecord,
     kind: TerminalKind,
   ) {
-    await this.stopStream(entry);
+    if (entry.live && entry.record?.id === record.id) {
+      if (record.revision > entry.record.revision) entry.record = record;
+      return;
+    }
+    const generation = ++entry.generation;
     entry.terminal.reset();
     entry.record = record;
     entry.kind = kind;
@@ -296,7 +322,12 @@ export class TerminalManager {
     entry.inputRefused = false;
     entry.error = null;
     entry.bytes = 0;
-    await this.startStream(entry);
+    // ponytail: history painted at several sizes is replayed at the last one, so old scrollback
+    // can look broken. The screen itself is right, because fitting makes the harness repaint.
+    entry.replaying = record.live;
+    entry.terminal.resize(record.columns, record.rows);
+    await this.stopStream(entry);
+    if (entry.generation === generation) await this.startStream(entry);
   }
 
   /** Adopt a daemon-created terminal which is not an agent session, such as provider login. */
@@ -345,6 +376,13 @@ export class TerminalManager {
         rows,
         idempotencyKey: this.keyFor(operation),
       });
+      if (this.entries.get(sessionId) !== entry) {
+        // The conversation was left while the view opened, so nobody would ever close it.
+        this.forgetKey(operation);
+        if (result.terminal.live)
+          await this.stopTerminal(result.terminal).catch(() => undefined);
+        return;
+      }
       if (!result.terminal.live) {
         // An exact replay reconciled an old, finished open: a new view needs a new key.
         this.forgetKey(operation);
@@ -361,19 +399,32 @@ export class TerminalManager {
     } finally {
       entry.opening = false;
       this.bump();
-      void this.refreshStatus(sessionId);
+      if (this.entries.get(sessionId) === entry)
+        void this.refreshStatus(sessionId);
     }
   }
 
   private async startStream(entry: TerminalEntry) {
-    const record = entry.record;
+    const { record, generation } = entry;
     if (!record) return;
     try {
-      entry.stream = await this.bridge.startTerminalStream(
+      const stream = await this.bridge.startTerminalStream(
         { terminalId: record.id, bootId: record.bootId, after: entry.offset },
-        (frame) => this.onFrame(entry, record.id, frame),
+        (frame) => {
+          if (entry.generation === generation)
+            this.onFrame(entry, record.id, frame);
+        },
       );
+      if (entry.generation !== generation) {
+        await stream.stop().catch(() => undefined);
+        return;
+      }
+      entry.stream = stream;
     } catch (error) {
+      if (entry.generation !== generation) return;
+      // Not live without a stream; the next status read tries again.
+      entry.live = false;
+      entry.replaying = false;
       entry.error = asFailure(error);
       console.error("terminal stream start failed", entry.error);
     }
@@ -407,6 +458,7 @@ export class TerminalManager {
           .catch(() => undefined);
       }
       entry.live = false;
+      entry.replaying = false;
       // A closed view is a finished operation: the next open needs a fresh key.
       this.forgetKey(
         `session.terminal.${entry.kind ?? "view"}:${entry.sessionId}`,
@@ -418,9 +470,17 @@ export class TerminalManager {
       entry.gap = true;
       this.bump();
     }
-    if (frame.data) {
-      const bytes = decodeBase64(frame.data);
-      entry.bytes += bytes.length;
+    const bytes = decodeBase64(frame.data);
+    entry.bytes += bytes.length;
+    const { generation } = entry;
+    if (entry.replaying && bytes.length < FULL_READ) {
+      // Writes are parsed later, so fit only once this last piece of history is on screen.
+      entry.terminal.write(bytes, () => {
+        if (entry.generation !== generation) return;
+        entry.replaying = false;
+        this.fitEntry(entry);
+      });
+    } else if (bytes.length) {
       entry.terminal.write(bytes);
     }
     entry.offset = frame.end;
@@ -474,34 +534,64 @@ export class TerminalManager {
     }
   }
 
-  private scheduleResize(entry: TerminalEntry, columns: number, rows: number) {
+  private scheduleResize(entry: TerminalEntry) {
     if (entry.resizeTimer) clearTimeout(entry.resizeTimer);
     entry.resizeTimer = setTimeout(() => {
       entry.resizeTimer = null;
-      void this.resize(entry, columns, rows);
+      void this.resize(entry);
     }, 150);
   }
 
-  private async resize(entry: TerminalEntry, columns: number, rows: number) {
-    const record = entry.record;
-    if (!record || !entry.live) return;
-    if (record.columns === columns && record.rows === rows) return;
+  /** Bring the daemon's terminal to the pane's size, one request at a time. */
+  private async resize(entry: TerminalEntry) {
+    if (entry.resizing) return;
+    entry.resizing = true;
+    let refused = 0;
     try {
-      const updated = await this.bridge.call<TerminalRecord>(
-        "terminal.resize",
-        {
-          id: record.id,
-          columns,
-          rows,
-          expectedRevision: record.revision,
-          expectedBootId: record.bootId,
-        },
-      );
-      if (updated && typeof updated === "object" && "revision" in updated) {
-        entry.record = updated;
+      while (refused < RESIZE_ATTEMPTS) {
+        const { record } = entry;
+        const { cols: columns, rows } = entry.terminal;
+        if (!record || !entry.live || entry.replaying) return;
+        if (record.columns === columns && record.rows === rows) return;
+        try {
+          const updated = await this.bridge.call<TerminalRecord>(
+            "terminal.resize",
+            {
+              id: record.id,
+              columns,
+              rows,
+              expectedRevision: record.revision,
+              expectedBootId: record.bootId,
+            },
+          );
+          if (entry.record?.id === record.id) entry.record = updated;
+        } catch {
+          refused += 1;
+          await this.refreshStatus(entry.sessionId);
+        }
       }
-    } catch {
-      void this.refreshStatus(entry.sessionId);
+    } finally {
+      entry.resizing = false;
+    }
+  }
+
+  /** Stop a daemon terminal, whatever its revision has become since we last read it. */
+  private async stopTerminal(record: TerminalRecord) {
+    const stop = (revision: number) =>
+      this.bridge.call("terminal.stop", {
+        id: record.id,
+        expectedRevision: revision,
+        expectedBootId: record.bootId,
+      });
+    try {
+      await stop(record.revision);
+    } catch (error) {
+      const current = await this.bridge.call<TerminalRecord>("terminal.show", {
+        id: record.id,
+      });
+      if (!current.live) return;
+      if (current.revision === record.revision) throw error;
+      await stop(current.revision);
     }
   }
 
@@ -510,13 +600,11 @@ export class TerminalManager {
     const entry = this.entries.get(sessionId);
     const record = entry?.record;
     if (!entry || !record) return;
+    entry.generation += 1;
+    entry.replaying = false;
     await this.stopStream(entry);
     try {
-      await this.bridge.call("terminal.stop", {
-        id: record.id,
-        expectedRevision: record.revision,
-        expectedBootId: record.bootId,
-      });
+      await this.stopTerminal(record);
     } catch (error) {
       entry.error = asFailure(error);
     }
@@ -534,15 +622,14 @@ export class TerminalManager {
   async release(sessionId: string) {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
+    // Gone first, so nothing still in flight can adopt a terminal into it.
+    this.entries.delete(sessionId);
+    entry.generation += 1;
     await this.stopStream(entry);
     const record = entry.record;
     if (record && entry.live) {
       try {
-        await this.bridge.call("terminal.stop", {
-          id: record.id,
-          expectedRevision: record.revision,
-          expectedBootId: record.bootId,
-        });
+        await this.stopTerminal(record);
       } catch {
         // The daemon may already have closed it; status reads tell the truth later.
       }
@@ -550,7 +637,6 @@ export class TerminalManager {
     }
     if (entry.resizeTimer) clearTimeout(entry.resizeTimer);
     entry.terminal.dispose();
-    this.entries.delete(sessionId);
     this.bump();
   }
 

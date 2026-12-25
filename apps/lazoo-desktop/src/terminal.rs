@@ -59,6 +59,8 @@ pub enum TerminalFrame {
 struct Emitted {
     live: bool,
     exit_code: Option<u32>,
+    /// The last frame was a short read, so the UI knows it has all the history.
+    drained: bool,
 }
 
 impl Emitted {
@@ -66,6 +68,7 @@ impl Emitted {
         Self {
             live: true,
             exit_code: None,
+            drained: false,
         }
     }
 }
@@ -76,12 +79,13 @@ fn frame_for(
     last: &mut Emitted,
 ) -> Option<TerminalFrame> {
     let changed = metadata.live != last.live || metadata.exit_code != last.exit_code;
-    if bytes.is_empty() && !changed && !metadata.gap {
+    if bytes.is_empty() && !changed && !metadata.gap && last.drained {
         return None;
     }
     *last = Emitted {
         live: metadata.live,
         exit_code: metadata.exit_code,
+        drained: bytes.len() < READ_LIMIT,
     };
     Some(TerminalFrame::Output {
         start: metadata.start,
@@ -360,11 +364,20 @@ mod tests {
         assert_eq!(STANDARD.decode(data).expect("valid base64"), chunk);
     }
 
+    /// The UI replays history at its own size and only then fits the pane, so it must hear that
+    /// the history is drained, even when there is none or it ends exactly on a full read.
     #[test]
-    fn empty_unchanged_reads_are_not_forwarded() {
+    fn the_first_short_read_is_forwarded_even_when_empty() {
         let mut emitted = Emitted::initial();
+        let empty = metadata(0, true, None);
 
-        assert!(frame_for(&metadata(0, true, None), &[], &mut emitted).is_none());
+        assert!(frame_for(&empty, &[], &mut emitted).is_some());
+        assert!(frame_for(&empty, &[], &mut emitted).is_none());
+
+        let full = vec![b'x'; super::READ_LIMIT];
+        assert!(frame_for(&metadata(full.len(), true, None), &full, &mut emitted).is_some());
+        assert!(frame_for(&empty, &[], &mut emitted).is_some());
+        assert!(frame_for(&empty, &[], &mut emitted).is_none());
     }
 
     #[test]

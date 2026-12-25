@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use lazoo_protocol::{
     RpcError, SessionLifecycleState, SessionTerminalViewParams, SessionTerminalViewResult,
-    TerminalOpenParams, TerminalRecord, TerminalStopParams,
+    TerminalOpenParams, TerminalRecord,
 };
 use lazoo_runtime::TerminalCommand;
 use tokio::sync::watch;
@@ -140,58 +140,34 @@ impl App {
             }
         };
         // The monitor holds only the receiver and lifecycle fence. For a borrowed record,
-        // `terminal_stop` releases the logical view and never stops the canonical ConPTY.
+        // `terminal_release` releases the logical view and never stops the canonical ConPTY.
         tracing::debug!(session_id = %session.id, canonical_host_pid = ?session.native_host_pid,
             terminal_id = %terminal.id, viewer_pid = terminal.pid, "native viewer attached");
         let mut closed = lease.closed_subscription();
         let app = self.clone();
-        let monitor_terminal = terminal.clone();
+        let terminal_id = terminal.id;
         tokio::spawn(async move {
             if !*closed.borrow_and_update() {
                 let _ = closed.changed().await;
             }
-            let _ = app
-                .terminal_stop(TerminalStopParams {
-                    id: monitor_terminal.id,
-                    expected_boot_id: monitor_terminal.boot_id,
-                    expected_revision: monitor_terminal.revision,
-                })
-                .await;
+            app.terminal_release(terminal_id).await;
         });
         if lease.is_closed() {
             let error = "native view closed while opening".to_owned();
-            let _ = self
-                .terminal_stop(TerminalStopParams {
-                    id: terminal.id,
-                    expected_boot_id: terminal.boot_id,
-                    expected_revision: terminal.revision,
-                })
-                .await;
+            self.terminal_release(terminal.id).await;
             self.complete_view(session.id, &params, Err(error.clone()))
                 .await;
             return Err(attach_failed(&error, session.id));
         }
         if let Err(error) = self.recheck_view_owner(&session, &params, &live).await {
-            let _ = self
-                .terminal_stop(TerminalStopParams {
-                    id: terminal.id,
-                    expected_boot_id: terminal.boot_id,
-                    expected_revision: terminal.revision,
-                })
-                .await;
+            self.terminal_release(terminal.id).await;
             self.complete_view(session.id, &params, Err(error.message.clone()))
                 .await;
             return Err(error);
         }
         if lease.is_closed() {
             let error = "native view closed while opening".to_owned();
-            let _ = self
-                .terminal_stop(TerminalStopParams {
-                    id: terminal.id,
-                    expected_boot_id: terminal.boot_id,
-                    expected_revision: terminal.revision,
-                })
-                .await;
+            self.terminal_release(terminal.id).await;
             self.complete_view(session.id, &params, Err(error.clone()))
                 .await;
             return Err(attach_failed(&error, session.id));

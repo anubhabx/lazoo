@@ -467,9 +467,16 @@ impl App {
             evict_one_dead(&mut state)?;
         }
         let id = Uuid::new_v4();
+        // Opening a view does not resize the terminal, so the record says what size it is, not
+        // what the viewer asked for. The viewer needs it to replay the retained output.
+        let (columns, rows) = session.size().map_err(|error| terminal_error(&error))?;
         let terminal = LiveTerminal {
             account_route: None,
-            command: params.clone(),
+            command: TerminalOpenParams {
+                columns,
+                rows,
+                ..params.clone()
+            },
             terminal: TerminalHandle::Borrowed(session),
             revision: 1,
             stopping: false,
@@ -699,6 +706,28 @@ impl App {
     ) -> Result<TerminalRecord, String> {
         self.terminal_stop_with(params, |session| session.stop())
             .await
+    }
+
+    /// Stops a view for the daemon itself. The viewer may have resized it since it opened, so
+    /// this takes the revision as it is now instead of expecting one.
+    async fn terminal_release(&self, id: Uuid) {
+        for _ in 0..3 {
+            let revision = match self.terminals.lock().await.sessions.get(&id) {
+                Some(terminal) if !terminal.stopping => terminal.revision,
+                _ => return,
+            };
+            let stopped = self
+                .terminal_stop(TerminalStopParams {
+                    id,
+                    expected_boot_id: self.boot_id,
+                    expected_revision: revision,
+                })
+                .await;
+            if stopped.is_ok() {
+                return;
+            }
+        }
+        tracing::warn!(terminal_id = %id, "could not release a native view terminal");
     }
 
     async fn terminal_stop_with<F>(
@@ -1409,6 +1438,78 @@ mod tests {
                 .iter()
                 .any(|record| record.id == reopened.id && !record.live)
         );
+    }
+
+    /// The viewer replays retained output, so it has to know the size that output was painted at.
+    #[tokio::test]
+    async fn borrowed_view_reports_the_size_of_the_canonical_terminal() {
+        let (_temporary, app) = test_app();
+        let canonical = TerminalSession::spawn(
+            TerminalCommand::new(
+                r"C:\Windows\System32\cmd.exe",
+                std::env::current_dir().unwrap(),
+                100,
+                30,
+            )
+            .args(["/Q", "/K"]),
+        )
+        .unwrap();
+        let first = app
+            .terminal_open_borrowed(command("canonical-size-first"), canonical.view(), None)
+            .await
+            .unwrap();
+        assert_eq!((first.columns, first.rows), (100, 30));
+        let resized = app
+            .terminal_resize(TerminalResizeParams {
+                id: first.id,
+                expected_boot_id: first.boot_id,
+                expected_revision: first.revision,
+                columns: 138,
+                rows: 28,
+            })
+            .await
+            .unwrap();
+        assert_eq!((resized.columns, resized.rows), (138, 28));
+        let second = app
+            .terminal_open_borrowed(command("canonical-size-second"), canonical.view(), None)
+            .await
+            .unwrap();
+        assert_eq!((second.columns, second.rows), (138, 28));
+        canonical.stop().unwrap();
+    }
+
+    /// A viewer resizes as soon as its pane is laid out, which must not strand the view.
+    #[tokio::test]
+    async fn a_resized_view_is_still_released_with_its_lease() {
+        let (_temporary, app) = test_app();
+        let canonical = TerminalSession::spawn(
+            TerminalCommand::new(
+                r"C:\Windows\System32\cmd.exe",
+                std::env::current_dir().unwrap(),
+                100,
+                30,
+            )
+            .args(["/Q", "/K"]),
+        )
+        .unwrap();
+        let view = app
+            .terminal_open_borrowed(command("released-view"), canonical.view(), None)
+            .await
+            .unwrap();
+        app.terminal_resize(TerminalResizeParams {
+            id: view.id,
+            expected_boot_id: view.boot_id,
+            expected_revision: view.revision,
+            columns: 138,
+            rows: 28,
+        })
+        .await
+        .unwrap();
+
+        app.terminal_release(view.id).await;
+
+        assert!(!app.terminals.lock().await.sessions.contains_key(&view.id));
+        canonical.stop().unwrap();
     }
 
     #[tokio::test]
