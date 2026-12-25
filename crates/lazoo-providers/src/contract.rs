@@ -406,6 +406,20 @@ impl TurnRequest {
     }
 }
 
+/// Longest reply a completion carries when an adapter assembles it from deltas.
+const MAX_REPLY_BYTES: usize = 16 * 1024;
+
+/// Appends `text` to `reply`, keeping only the last [`MAX_REPLY_BYTES`]: the conclusion is at
+/// the end.
+pub(crate) fn push_reply_tail(reply: &mut String, text: &str) {
+    reply.push_str(text);
+    let mut cut = reply.len().saturating_sub(MAX_REPLY_BYTES);
+    while !reply.is_char_boundary(cut) {
+        cut += 1;
+    }
+    reply.drain(..cut);
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(
     rename_all = "camelCase",

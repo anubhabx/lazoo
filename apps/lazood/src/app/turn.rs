@@ -768,9 +768,19 @@ impl App {
             self.raw_frame_cap(turn.conversation_id)
         };
         let observer = AppTurnObserver::new(self.clone(), turn.id, raw_cap);
+        let mut prompt = self.prompt_with_memory(turn);
+        if let Some(task) = submitting.task.as_ref()
+            && task.parent_task_id.is_some()
+        {
+            // Only the provider sees this; the stored turn keeps the text as written.
+            prompt = format!(
+                "{}\n\n{prompt}",
+                delegated_preamble(task.effective_authority)
+            );
+        }
         let turn_request = TurnRequest {
             correlation_id: turn.correlation_id,
-            prompt: self.prompt_with_memory(turn),
+            prompt,
             permission_mode,
             read_only,
         };
@@ -1291,6 +1301,26 @@ fn bounded_event_payload(event: &ProviderEvent) -> (Value, Option<Value>) {
             raw,
         )
     }
+}
+
+/// What a delegated employee cannot otherwise know: its authority and what its parent reads.
+fn delegated_preamble(authority: AuthorityMode) -> String {
+    let (name, meaning) = match authority {
+        AuthorityMode::Ask => ("ask", "actions that need permission wait for the user"),
+        AuthorityMode::SelfDecision => (
+            "self-decision",
+            "actions inside your workspace are approved for you, and anything wider waits for \
+             the user",
+        ),
+        AuthorityMode::FullAutonomy => (
+            "full-autonomy",
+            "actions are approved without asking the user",
+        ),
+    };
+    format!(
+        "[Lazoo delegated task] Your authority is {name}: {meaning}. The agent that delegated \
+         this task receives the evidence you give task_report, or else your final reply."
+    )
 }
 
 fn provider_error_is_retryable(error: &ProviderError) -> bool {

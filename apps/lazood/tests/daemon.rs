@@ -7997,6 +7997,188 @@ async fn task_wait_consumes_child_results_so_no_notice_turn_follows() {
     assert!(harness.store.pending_lead_notices(10).unwrap().is_empty());
 }
 
+/// Replaces the output every fake turn completes with.
+fn set_turn_output(harness: &ToolHarness, text: Option<&str>) {
+    for event in harness.backend.turn_events.lock().unwrap().iter_mut() {
+        if let ProviderEvent::TurnCompleted { output, .. } = event {
+            *output = text.map(str::to_owned);
+        }
+    }
+}
+
+/// The child reports evidence through `task_report` and its turn completes with no output.
+fn script_reporting_child(harness: &ToolHarness) {
+    set_turn_output(harness, None);
+    harness
+        .backend
+        .tool_calls
+        .lock()
+        .unwrap()
+        .push(session_tool_call(
+            "native-2",
+            "child-1",
+            "task_report",
+            json!({"kind": "completed", "evidence": {"summary": "parser fixed"}}),
+        ));
+}
+
+/// The lead delegates one child per objective, then waits for all of them in the same turn.
+/// Returns the `task_wait` result.
+async fn delegate_and_wait(harness: &ToolHarness, objectives: &[&str]) -> ToolResult {
+    warm_tool_lead(harness).await;
+    let roster_revision = harness.store.roster_snapshot().unwrap().revision;
+    {
+        let mut calls = harness.backend.tool_calls.lock().unwrap();
+        calls.extend(objectives.iter().enumerate().map(|(index, objective)| {
+            tool_call(
+                &format!("call-{index}"),
+                "task_delegate",
+                json!({
+                    "employeeId": harness.worker.id,
+                    "objective": objective,
+                    "rosterRevision": roster_revision,
+                    "requestedAuthority": "self-decision"
+                }),
+            )
+        }));
+        calls.push(tool_call(
+            "call-wait",
+            "task_wait",
+            json!({"timeoutSeconds": 10}),
+        ));
+    }
+    let dispatcher_app = harness.app.clone();
+    let dispatcher = tokio::spawn(async move { dispatcher_app.run_task_dispatcher().await });
+    let submitted = submit_lead_turn(harness, "self-decision").await;
+    assert_eq!(submitted["turn"]["state"], "completed");
+    dispatcher.abort();
+    let _ = dispatcher.await;
+    let results = harness.backend.tool_results.lock().unwrap().clone();
+    let waited = results
+        .iter()
+        .find(|result| result.content["tasks"].is_array())
+        .expect("task_wait answered")
+        .clone();
+    assert!(waited.success, "{waited:?}");
+    assert_eq!(waited.content["timedOut"], false);
+    waited
+}
+
+#[tokio::test]
+async fn task_wait_returns_a_childs_reported_evidence_as_its_output() {
+    let (_temporary, harness) = tool_harness(AuthorityMode::SelfDecision);
+    script_reporting_child(&harness);
+
+    let waited = delegate_and_wait(&harness, &["Implement the parser fix"]).await;
+
+    let task = &waited.content["tasks"][0];
+    assert_eq!(task["state"], "completed");
+    assert_eq!(task["output"], r#"{"summary":"parser fixed"}"#);
+    assert_eq!(task["outputTruncated"], false);
+}
+
+#[tokio::test]
+async fn a_result_notice_carries_a_childs_reported_evidence() {
+    let (_temporary, harness) = tool_harness(AuthorityMode::SelfDecision);
+    let (_, child_id) = delegate_without_waiting(&harness).await;
+    script_reporting_child(&harness);
+
+    harness.app.dispatch_pending_tasks_once().await.unwrap();
+    harness.app.deliver_pending_notices_once().await.unwrap();
+
+    let child = harness.store.get_task(child_id).unwrap().task;
+    assert_eq!(child.state, lazoo_protocol::TaskState::Completed);
+    let prompt = last_prompt(&harness.backend);
+    assert!(
+        prompt.contains("Output:\n{\"summary\":\"parser fixed\"}"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn shell_output_is_never_a_childs_final_output() {
+    let (_temporary, harness) = tool_harness(AuthorityMode::SelfDecision);
+    set_turn_output(&harness, None);
+    harness.backend.turn_events.lock().unwrap().insert(
+        1,
+        ProviderEvent::TerminalUpdate {
+            provider: ProviderKind::Codex,
+            session_id: "native-1".to_owned(),
+            terminal_id: None,
+            output: Some("shell noise".to_owned()),
+            raw: None,
+        },
+    );
+
+    let waited = delegate_and_wait(&harness, &["Implement the parser fix"]).await;
+
+    assert_eq!(
+        waited.content["tasks"][0]["output"],
+        serde_json::Value::Null
+    );
+}
+
+#[tokio::test]
+async fn task_wait_cuts_large_child_outputs_so_the_result_fits_the_bridge() {
+    let (_temporary, harness) = tool_harness(AuthorityMode::SelfDecision);
+    // 16,000 bytes that JSON escaping grows to 24,000.
+    set_turn_output(&harness, Some(&"\u{e9}\"\n".repeat(4000)));
+    let objective = "long context ".repeat(1500);
+    let objectives = [objective.as_str(); 4];
+
+    let waited = delegate_and_wait(&harness, &objectives).await;
+
+    // The MCP bridge replaces anything longer with an error.
+    let encoded = serde_json::to_string(&waited.content).unwrap();
+    assert!(encoded.len() <= 64 * 1024, "{} bytes", encoded.len());
+    let tasks = waited.content["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 4);
+    for task in tasks {
+        let output = task["output"].as_str().unwrap();
+        assert!(output.starts_with("\u{e9}\"\n"));
+        let escaped = serde_json::to_string(output).unwrap().len() - 2;
+        assert!((8000..=8 * 1024).contains(&escaped), "{escaped}");
+        assert_eq!(task["outputTruncated"], true);
+    }
+}
+
+#[tokio::test]
+async fn a_delegated_prompt_states_its_authority_and_what_the_parent_receives() {
+    let (_temporary, harness) = tool_harness(AuthorityMode::SelfDecision);
+    let (_, child_id) = delegate_without_waiting(&harness).await;
+    harness.app.dispatch_pending_tasks_once().await.unwrap();
+
+    let requests = harness.backend.turn_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        !requests[0].prompt.contains("[Lazoo delegated task]"),
+        "a root task has no parent: {}",
+        requests[0].prompt
+    );
+    let child_prompt = &requests[1].prompt;
+    assert!(
+        child_prompt.starts_with("[Lazoo delegated task] Your authority is self-decision: "),
+        "{child_prompt}"
+    );
+    assert!(child_prompt.contains("task_report"));
+    assert!(child_prompt.ends_with("Implement the parser fix"));
+    assert!(!child_prompt.contains("message id "));
+
+    let turn_id = harness
+        .store
+        .get_task(child_id)
+        .unwrap()
+        .dispatch
+        .unwrap()
+        .turn_id
+        .unwrap();
+    assert_eq!(
+        harness.store.get_turn(turn_id).unwrap().text,
+        "Implement the parser fix",
+        "the stored turn keeps the objective alone"
+    );
+}
+
 #[tokio::test]
 async fn notices_wait_for_a_dormant_lead_until_the_user_resumes_it() {
     use lazoo_protocol::{MessageKind, SessionLifecycleState, TaskState};

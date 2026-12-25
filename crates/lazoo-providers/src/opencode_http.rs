@@ -33,6 +33,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::contract::push_reply_tail;
 use crate::{
     AdapterFuture, PermissionDecision, PermissionKind, PermissionRequest, ProviderError,
     ProviderEvent, ProviderKind, ProviderSession, SessionRequest, TurnEventObserver, TurnRequest,
@@ -727,6 +728,8 @@ struct TurnEventState {
     text_parts: HashSet<String>,
     part_text: HashMap<String, String>,
     retained_text_bytes: usize,
+    /// The tail of the reply so far, for the completion.
+    reply: String,
     usage: HashMap<String, (Option<u64>, Option<u64>)>,
 }
 
@@ -860,6 +863,7 @@ fn normalize_event(
             }
             state.retained_text_bytes += added;
             text.clone_into(prior);
+            push_reply_tail(&mut state.reply, delta);
             Some(ProviderEvent::TextDelta {
                 provider: ProviderKind::OpenCode,
                 session_id: session_id.to_owned(),
@@ -891,6 +895,7 @@ fn normalize_event(
             }
             state.retained_text_bytes += text.len();
             prior.push_str(text);
+            push_reply_tail(&mut state.reply, text);
             Some(ProviderEvent::TextDelta {
                 provider: ProviderKind::OpenCode,
                 session_id: session_id.to_owned(),
@@ -919,7 +924,7 @@ fn normalize_event(
             session_id: session_id.to_owned(),
             turn_id: Some(client_message_id.to_owned()),
             status: "completed".to_owned(),
-            output: None,
+            output: (!state.reply.is_empty()).then(|| state.reply.clone()),
             raw: Some(value.clone()),
         }),
         "session.error"
@@ -1439,6 +1444,13 @@ mod tests {
             |event| matches!(event, ProviderEvent::TextDelta { text, .. } if text == "hello")
         ));
         assert_eq!(observer.0.lock().unwrap().len(), 1);
+        assert!(
+            matches!(
+                output.last(),
+                Some(ProviderEvent::TurnCompleted { output: Some(text), .. }) if text == "hello"
+            ),
+            "the completion carries the reply: {output:?}"
+        );
         let captured = observer.1.lock().unwrap().clone();
         assert!(matches!(
             captured.first(),
