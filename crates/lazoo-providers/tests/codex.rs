@@ -301,6 +301,85 @@ async fn codex_read_only_turn_uses_native_read_only_no_network_policy() {
     );
 }
 
+/// Codex keeps a turn's sandbox for later turns, so on a full-access thread every turn states
+/// its own policy; a turn that does not ask for full access is never left unsandboxed.
+#[tokio::test]
+async fn codex_full_access_drops_the_sandbox_only_for_full_access_turns() {
+    ensure_session_host();
+    let temporary = tempdir().unwrap();
+    let request = SessionRequest::new(temporary.path()).with_permission_mode("full-access");
+    let session = CodexAdapter::with_executable(fake_codex())
+        .start(&request)
+        .await
+        .unwrap();
+    let thread = read_fixture_json(temporary.path(), "fake-codex-thread-start.json");
+    assert_eq!(thread["approvalPolicy"], "never");
+    assert_eq!(thread["sandbox"], "danger-full-access");
+
+    let workspace = serde_json::json!({"type": "workspaceWrite", "networkAccess": false});
+    for (turn, approval, sandbox) in [
+        (
+            TurnRequest::new("a").with_permission_mode("full-access"),
+            "never",
+            serde_json::json!({"type": "dangerFullAccess"}),
+        ),
+        (
+            TurnRequest::new("b").with_permission_mode("ask"),
+            "on-request",
+            workspace.clone(),
+        ),
+        (
+            TurnRequest::new("c").with_permission_mode("auto"),
+            "never",
+            workspace.clone(),
+        ),
+        (TurnRequest::new("d"), "never", workspace),
+        (
+            TurnRequest::new("e")
+                .with_permission_mode("full-access")
+                .read_only(),
+            "untrusted",
+            serde_json::json!({"type": "readOnly", "networkAccess": false}),
+        ),
+    ] {
+        session.turn(&turn).await.unwrap();
+        let sent = read_fixture_json(temporary.path(), "fake-codex-turn-start.json");
+        assert_eq!(sent["approvalPolicy"], approval, "{turn:?}");
+        assert_eq!(sent["sandboxPolicy"], sandbox, "{turn:?}");
+    }
+    session.stop().await.unwrap();
+
+    let resumed = CodexAdapter::with_executable(fake_codex())
+        .start(&request.resume("thread-1"))
+        .await
+        .unwrap();
+    resumed.stop().await.unwrap();
+    let thread = read_fixture_json(temporary.path(), "fake-codex-thread-resume.json");
+    assert_eq!(thread["approvalPolicy"], "never");
+    assert_eq!(thread["sandbox"], "danger-full-access");
+}
+
+#[tokio::test]
+async fn codex_sends_no_sandbox_of_its_own_for_the_other_modes() {
+    ensure_session_host();
+    for mode in ["ask", "accept-edits", "auto"] {
+        let temporary = tempdir().unwrap();
+        let session = CodexAdapter::with_executable(fake_codex())
+            .start(&SessionRequest::new(temporary.path()).with_permission_mode(mode))
+            .await
+            .unwrap();
+        session
+            .turn(&TurnRequest::new("hello").with_permission_mode(mode))
+            .await
+            .unwrap();
+        session.stop().await.unwrap();
+        let thread = read_fixture_json(temporary.path(), "fake-codex-thread-start.json");
+        let turn = read_fixture_json(temporary.path(), "fake-codex-turn-start.json");
+        assert!(thread.get("sandbox").is_none(), "{mode}");
+        assert!(turn.get("sandboxPolicy").is_none(), "{mode}");
+    }
+}
+
 #[tokio::test]
 async fn observed_codex_rejection_interrupts_the_accepted_native_turn() {
     ensure_session_host();

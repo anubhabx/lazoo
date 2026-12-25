@@ -267,6 +267,9 @@ pub struct ToolSpec {
     pub input_schema: Value,
 }
 
+/// The permission mode in which nothing is asked and no sandbox applies.
+const FULL_ACCESS: &str = "full-access";
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SessionRequest {
@@ -356,6 +359,13 @@ impl SessionRequest {
         self
     }
 
+    /// Whether the session may launch without the provider's own prompts and sandbox. Each turn
+    /// is still gated by its own mode: see [`TurnRequest::full_access`].
+    #[must_use]
+    pub fn full_access(&self) -> bool {
+        self.permission_mode.as_deref() == Some(FULL_ACCESS)
+    }
+
     #[must_use]
     pub const fn startup_timeout(&self) -> Duration {
         Duration::from_millis(self.startup_timeout_millis)
@@ -403,6 +413,13 @@ impl TurnRequest {
     pub const fn read_only(mut self) -> Self {
         self.read_only = true;
         self
+    }
+
+    /// Whether this turn itself was granted full access. The session's mode is not inherited, and
+    /// a read-only turn never has it.
+    #[must_use]
+    pub fn full_access(&self) -> bool {
+        !self.read_only && self.permission_mode.as_deref() == Some(FULL_ACCESS)
     }
 }
 

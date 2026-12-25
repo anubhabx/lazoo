@@ -351,7 +351,7 @@ impl OpenCodeHttpSession {
                 &message_id,
                 self.turn_timeout,
                 observer,
-                request.read_only,
+                request,
                 &self.declared_tools,
                 &mut prompt,
                 &mut events,
@@ -517,7 +517,7 @@ async fn stream_turn(
     client_message_id: &str,
     turn_timeout: Duration,
     observer: Option<&dyn TurnEventObserver>,
-    read_only: bool,
+    turn: &TurnRequest,
     declared_tools: &HashSet<String>,
     prompt: &mut std::pin::Pin<
         &mut impl std::future::Future<Output = Result<Value, ProviderError>>,
@@ -526,7 +526,10 @@ async fn stream_turn(
 ) -> Result<(), ProviderError> {
     let deadline = Instant::now() + turn_timeout;
     let mut buffer = Vec::new();
-    let mut state = TurnEventState::default();
+    let mut state = TurnEventState {
+        full_access: turn.full_access(),
+        ..Default::default()
+    };
     let mut prompt_finished = false;
     loop {
         if session.cancelled.load(Ordering::Acquire) {
@@ -593,10 +596,15 @@ async fn stream_turn(
                     ..
                 } = &event
                 {
+                    // Under full access the ask may come from a child session of this turn.
+                    let asking_session = value
+                        .pointer("/properties/sessionID")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&session.session_id);
                     let Some(observer) = observer else {
                         session
                             .post_json(
-                                &permission_reply_path(&session.session_id, id, &value),
+                                &permission_reply_path(asking_session, id, &value),
                                 permission_reply_body(&value, "reject"),
                             )
                             .await?;
@@ -609,14 +617,14 @@ async fn stream_turn(
                         client_message_id,
                         id,
                         &value,
-                        read_only,
+                        turn,
                         declared_tools,
                     ) {
                         Ok(permission) => permission,
                         Err(error) => {
                             session
                                 .post_json(
-                                    &permission_reply_path(&session.session_id, id, &value),
+                                    &permission_reply_path(asking_session, id, &value),
                                     permission_reply_body(&value, "reject"),
                                 )
                                 .await?;
@@ -646,18 +654,18 @@ async fn stream_turn(
                         tokio::select! {
                             biased;
                             () = wait_cancelled(session) => {
-                                session.post_json(&permission_reply_path(&session.session_id, id, &value), permission_reply_body(&value, "reject")).await?;
+                                session.post_json(&permission_reply_path(asking_session, id, &value), permission_reply_body(&value, "reject")).await?;
                                 push_observed_event(events, Some(observer), ProviderEvent::Cancelled { provider: ProviderKind::OpenCode, session_id: session.session_id.clone(), turn_id: Some(client_message_id.to_owned()), raw: Some(value.clone()) })?;
                                 return Ok(());
                             }
                             result = timeout(remaining, observer.decide_permission(&permission)) => match result {
                                 Ok(Ok(decision)) => decision,
                                 Ok(Err(error)) => {
-                                    session.post_json(&permission_reply_path(&session.session_id, id, &value), permission_reply_body(&value, "reject")).await?;
+                                    session.post_json(&permission_reply_path(asking_session, id, &value), permission_reply_body(&value, "reject")).await?;
                                     return Err(error);
                                 }
                                 Err(_) => {
-                                    session.post_json(&permission_reply_path(&session.session_id, id, &value), permission_reply_body(&value, "reject")).await?;
+                                    session.post_json(&permission_reply_path(asking_session, id, &value), permission_reply_body(&value, "reject")).await?;
                                     return Err(ProviderError::Timeout { phase: TURN_PHASE });
                                 }
                             },
@@ -672,7 +680,7 @@ async fn stream_turn(
                     };
                     session
                         .post_json(
-                            &permission_reply_path(&session.session_id, id, &value),
+                            &permission_reply_path(asking_session, id, &value),
                             permission_reply_body(&value, reply),
                         )
                         .await?;
@@ -724,6 +732,10 @@ async fn wait_cancelled(session: &OpenCodeHttpSession) {
 #[derive(Default)]
 struct TurnEventState {
     admitted: bool,
+    full_access: bool,
+    /// Sessions this turn's `task` calls started. Followed only under full access; other turns
+    /// refuse `task`, so they have none.
+    child_sessions: HashSet<String>,
     assistant_messages: HashSet<String>,
     text_parts: HashSet<String>,
     part_text: HashMap<String, String>,
@@ -763,7 +775,26 @@ fn normalize_event(
         .and_then(Value::as_str)
         .or_else(|| props.pointer("/info/sessionID").and_then(Value::as_str))
         .or_else(|| props.pointer("/part/sessionID").and_then(Value::as_str));
-    if event_session != Some(session_id) {
+    if state.full_access && matches!(kind, "session.created" | "session.updated") {
+        let info = props.get("info")?;
+        let id = info.get("id").and_then(Value::as_str)?;
+        let parent = info.get("parentID").and_then(Value::as_str)?;
+        if parent != session_id && !state.child_sessions.contains(parent) {
+            return None;
+        }
+        if identifier_exceeds_bound(id, &state.child_sessions) {
+            return Some(turn_state_error(
+                session_id,
+                value,
+                "OpenCode turn child sessions exceeded their bound",
+            ));
+        }
+        state.child_sessions.insert(id.to_owned());
+        return None;
+    }
+    let child_ask = matches!(kind, "permission.asked" | "permission.v2.asked")
+        && event_session.is_some_and(|id| state.child_sessions.contains(id));
+    if event_session != Some(session_id) && !child_ask {
         return None;
     }
     let parent = props
@@ -968,7 +999,7 @@ fn permission_request(
     turn_id: &str,
     request_id: &str,
     raw: &Value,
-    read_only: bool,
+    turn: &TurnRequest,
     declared_tools: &HashSet<String>,
 ) -> Result<PermissionRequest, ProviderError> {
     let props = raw.get("properties").ok_or_else(|| {
@@ -983,7 +1014,8 @@ fn permission_request(
     // `lazoo` server, so accept its one prefix only after the unprefixed tool name
     // matches the turn's declared catalog.
     let declared_mcp = is_declared_lazoo_mcp_action(action, declared_tools);
-    let scope_expansion = matches!(action, "bash" | "command" | "shell");
+    let read_only = turn.read_only;
+    let mut scope_expansion = matches!(action, "bash" | "command" | "shell");
     let kind = match action {
         // These actions are read-only by OpenCode's native contract, but are still submitted to
         // the observer rather than silently approved.
@@ -1005,6 +1037,10 @@ fn permission_request(
                 ));
             }
             PermissionKind::FileChange
+        }
+        _ if turn.full_access() && !declared_mcp => {
+            scope_expansion = true;
+            PermissionKind::CommandExecution
         }
         // A task creates another native controller and external_directory widens filesystem
         // scope. Neither is safe for a canonical single-controller session.
@@ -1515,6 +1551,66 @@ mod tests {
         assert_eq!(reply.unwrap()["response"], "reject");
     }
 
+    /// The replies `OpenCode` got, by path, for a turn that asks for an outside directory and for
+    /// `task`, whose child session then asks to run a command. A foreign session asks as well.
+    async fn escalating_turn_replies(turn: TurnRequest) -> Vec<(String, Value)> {
+        let events = concat!(
+            "data: {\"type\":\"session.next.prompted\",\"properties\":{\"sessionID\":\"ses_owned\",\"messageID\":\"msg_00000000000000000000000000000000\"}}\n\n",
+            "data: {\"type\":\"permission.asked\",\"properties\":{\"sessionID\":\"ses_owned\",\"requestID\":\"outside\",\"permission\":\"external_directory\"}}\n\n",
+            "data: {\"type\":\"permission.asked\",\"properties\":{\"sessionID\":\"ses_owned\",\"requestID\":\"task\",\"permission\":\"task\"}}\n\n",
+            "data: {\"type\":\"session.created\",\"properties\":{\"info\":{\"id\":\"ses_child\",\"parentID\":\"ses_owned\"}}}\n\n",
+            "data: {\"type\":\"session.created\",\"properties\":{\"info\":{\"id\":\"ses_foreign\"}}}\n\n",
+            "data: {\"type\":\"permission.asked\",\"properties\":{\"sessionID\":\"ses_foreign\",\"requestID\":\"foreign\",\"permission\":\"bash\"}}\n\n",
+            "data: {\"type\":\"permission.asked\",\"properties\":{\"sessionID\":\"ses_child\",\"requestID\":\"child\",\"permission\":\"bash\"}}\n\n",
+            "data: {\"type\":\"session.idle\",\"properties\":{\"sessionID\":\"ses_child\"}}\n\n",
+            "data: {\"type\":\"session.idle\",\"properties\":{\"sessionID\":\"ses_owned\"}}\n\n"
+        );
+        let (session, mut seen) = mock_session(events).await;
+        let turn = TurnRequest {
+            correlation_id: Uuid::nil(),
+            ..turn
+        };
+        session
+            .turn_observed(&turn, &Observer::default())
+            .await
+            .unwrap();
+        let mut replies = Vec::new();
+        while let Ok((path, body)) = seen.try_recv() {
+            if path.contains("/permissions/") {
+                replies.push((path, body["response"].clone()));
+            }
+        }
+        replies
+    }
+
+    #[tokio::test]
+    async fn a_full_access_turn_approves_what_every_other_turn_refuses() {
+        let full = TurnRequest::new("go").with_permission_mode("full-access");
+        assert_eq!(
+            escalating_turn_replies(full.clone()).await,
+            [
+                ("/session/ses_owned/permissions/outside", "once"),
+                ("/session/ses_owned/permissions/task", "once"),
+                ("/session/ses_child/permissions/child", "once"),
+            ]
+            .map(|(path, reply)| (path.to_owned(), json!(reply)))
+        );
+        for turn in [
+            TurnRequest::new("go").with_permission_mode("auto"),
+            TurnRequest::new("go").with_permission_mode("ask"),
+            full.read_only(),
+        ] {
+            assert_eq!(
+                escalating_turn_replies(turn).await,
+                [
+                    ("/session/ses_owned/permissions/outside", "reject"),
+                    ("/session/ses_owned/permissions/task", "reject"),
+                ]
+                .map(|(path, reply)| (path.to_owned(), json!(reply)))
+            );
+        }
+    }
+
     #[tokio::test]
     async fn transport_without_observer_rejects_permission_instead_of_stalling() {
         let events = concat!(
@@ -1644,24 +1740,29 @@ mod tests {
 
     #[test]
     fn read_only_permission_policy_is_explicit_and_fail_closed() {
+        let governed = TurnRequest::new("x");
+        let read_only = governed.clone().read_only();
         let raw = json!({"properties":{"permission":"read"}});
-        assert!(permission_request("ses", "msg", "perm", &raw, true, &HashSet::new()).is_ok());
+        assert!(
+            permission_request("ses", "msg", "perm", &raw, &read_only, &HashSet::new()).is_ok()
+        );
         let mutation = json!({"properties":{"permission":"write"}});
         assert!(
-            permission_request("ses", "msg", "perm", &mutation, true, &HashSet::new()).is_err()
+            permission_request("ses", "msg", "perm", &mutation, &read_only, &HashSet::new())
+                .is_err()
         );
         let unknown = json!({"properties":{"permission":"new-native-tool"}});
         assert!(
-            permission_request("ses", "msg", "perm", &unknown, false, &HashSet::new()).is_err()
+            permission_request("ses", "msg", "perm", &unknown, &governed, &HashSet::new()).is_err()
         );
         let mut catalog = HashSet::new();
         catalog.insert("lazoo_query".to_owned());
         let mcp = json!({"properties":{"permission":"lazoo_query"}});
-        assert!(permission_request("ses", "msg", "perm", &mcp, false, &catalog).is_err());
+        assert!(permission_request("ses", "msg", "perm", &mcp, &governed, &catalog).is_err());
         let namespaced = json!({"properties":{"permission":"lazoo_lazoo_query"}});
-        assert!(permission_request("ses", "msg", "perm", &namespaced, false, &catalog).is_ok());
+        assert!(permission_request("ses", "msg", "perm", &namespaced, &governed, &catalog).is_ok());
         let foreign = json!({"properties":{"permission":"other_lazoo_query"}});
-        assert!(permission_request("ses", "msg", "perm", &foreign, false, &catalog).is_err());
+        assert!(permission_request("ses", "msg", "perm", &foreign, &governed, &catalog).is_err());
     }
 
     #[test]

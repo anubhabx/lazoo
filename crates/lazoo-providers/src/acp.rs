@@ -505,9 +505,12 @@ impl AcpSession {
             }
         }
         let authorization_key = permission.as_ref().and_then(permission_authorization_key);
-        if authorization_key
-            .as_ref()
-            .is_some_and(|key| authorization_keys.contains(key))
+        // Under full access one tool call may ask more than once, for example for a path and then
+        // for a URL; each request still needs its own JSON-RPC id and one-shot answer.
+        if !turn.full_access()
+            && authorization_key
+                .as_ref()
+                .is_some_and(|key| authorization_keys.contains(key))
         {
             permission = None;
             refusal = Some(ProviderError::InvalidEvent(
@@ -968,6 +971,7 @@ fn normalize_acp_permission_request(
     let kind = match tool_call.get("kind").and_then(Value::as_str) {
         Some("execute") => PermissionKind::CommandExecution,
         Some("edit" | "delete" | "move") => PermissionKind::FileChange,
+        _ if turn.full_access() => PermissionKind::CommandExecution,
         _ => {
             return Err(ProviderError::InvalidEvent(
                 "ACP permission request has an unsupported tool kind".to_owned(),
@@ -990,10 +994,9 @@ fn normalize_acp_permission_request(
     let mut action = match tool_call.get("kind").and_then(Value::as_str) {
         Some("delete") => "delete ACP files".to_owned(),
         Some("move") => "move ACP files".to_owned(),
-        _ => match kind {
-            PermissionKind::CommandExecution => "execute an ACP command".to_owned(),
-            PermissionKind::FileChange => "edit ACP files".to_owned(),
-        },
+        Some("edit") => "edit ACP files".to_owned(),
+        Some("execute") => "execute an ACP command".to_owned(),
+        _ => "use another ACP tool".to_owned(),
     };
     truncate_utf8(&mut action, MAX_PERMISSION_ACTION_BYTES);
     let mut detail = json!({

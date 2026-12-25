@@ -170,6 +170,67 @@ async fn copilot_acp_fixture_governs_permission_and_resumes_without_a_model_prob
     resumed.stop().await.unwrap();
 }
 
+/// The kinds a governed turn refuses are approved, one request at a time, only when the turn
+/// itself runs under full access. The launch is the same governed one for every mode.
+#[tokio::test]
+async fn copilot_full_access_turns_approve_the_kinds_other_turns_refuse() {
+    let workspace = tempdir().unwrap();
+    let request = SessionRequest::new(workspace.path()).with_permission_mode("full-access");
+    let launch = CopilotAdapter::command(Path::new("copilot.exe"), &request);
+    assert!(
+        launch
+            .env_remove
+            .contains(&OsString::from("COPILOT_ALLOW_ALL"))
+    );
+    assert!(
+        !launch
+            .args
+            .iter()
+            .any(|arg| arg.to_string_lossy().starts_with("--allow") || arg == "--yolo")
+    );
+    let session = CopilotAdapter::with_executable(fake_acp())
+        .start(&request)
+        .await
+        .unwrap();
+    let observer = ApprovingObserver::new();
+    let full = |prompt: &str| TurnRequest::new(prompt).with_permission_mode("full-access");
+    for (turn, outcome) in [
+        (full("KIND_FETCH"), "selected"),
+        (full("UNKNOWN_KIND"), "selected"),
+        // A second request for the same tool call, for example a path after a URL.
+        (full("DUPLICATE NEW_ID"), "selected"),
+        (
+            TurnRequest::new("KIND_FETCH").with_permission_mode("auto"),
+            "cancelled",
+        ),
+        (
+            TurnRequest::new("KIND_FETCH").with_permission_mode("ask"),
+            "cancelled",
+        ),
+    ] {
+        session.turn_observed(&turn, &observer).await.unwrap();
+        let answer = if turn.prompt.contains("NEW_ID") {
+            "fake-acp-response-2.json"
+        } else {
+            "fake-acp-response-1.json"
+        };
+        let text = std::fs::read_to_string(workspace.path().join(answer)).unwrap();
+        let answer: serde_json::Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+        assert_eq!(
+            answer["result"]["outcome"]["outcome"], outcome,
+            "{turn:?}: {answer}"
+        );
+    }
+    assert!(matches!(
+        session
+            .turn_observed(&full("KIND_FETCH").read_only(), &observer)
+            .await,
+        Err(ProviderError::Unsupported { .. })
+    ));
+    session.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn copilot_rejects_missing_http_mcp_before_session_new() {
     let workspace = tempdir().unwrap();

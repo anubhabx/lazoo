@@ -245,7 +245,6 @@ pub struct NativeInteractiveSession {
     cancelled: AtomicBool,
     cancellation: watch::Sender<bool>,
     stopped: AtomicBool,
-    read_only: AtomicBool,
     pre_tool_ids: Mutex<HashSet<String>>,
     declared_tools: HashSet<String>,
     startup_events: Mutex<Vec<ProviderEvent>>,
@@ -352,7 +351,6 @@ impl NativeInteractiveSession {
             cancelled: AtomicBool::new(false),
             cancellation,
             stopped: AtomicBool::new(false),
-            read_only: AtomicBool::new(false),
             pre_tool_ids: Mutex::new(HashSet::new()),
             declared_tools: request.tools.iter().map(|tool| tool.name.clone()).collect(),
             startup_events: Mutex::new(Vec::new()),
@@ -430,7 +428,6 @@ impl NativeInteractiveSession {
             }
             self.cancelled.store(false, Ordering::Release);
             self.cancellation.send_replace(false);
-            self.read_only.store(request.read_only, Ordering::Release);
             *self.claude_binding.lock().map_err(|_| {
                 ProviderError::Protocol("Claude binding state is poisoned".to_owned())
             })? = ClaudeBinding::default();
@@ -1006,9 +1003,7 @@ impl NativeInteractiveSession {
                     raw: None,
                 });
                 let lazoo_tool = self.is_declared_tool_call(&payload);
-                let decision = if (!lazoo_tool && !known_native_tool(&payload))
-                    || (self.read_only.load(Ordering::Acquire) && !native_read_only_safe(&payload))
-                {
+                let decision = if refused_without_a_decision(&payload, lazoo_tool, turn) {
                     crate::PermissionDecision::Decline
                 } else if lazoo_tool || native_tool_name(&payload).as_deref() == Some("ToolSearch")
                 {
@@ -1041,9 +1036,7 @@ impl NativeInteractiveSession {
                     detail: redact_payload(&payload),
                 };
                 let lazoo_tool = self.is_declared_tool_call(&payload);
-                let decision = if (!lazoo_tool && !known_native_tool(&payload))
-                    || (self.read_only.load(Ordering::Acquire) && !native_read_only_safe(&payload))
-                {
+                let decision = if refused_without_a_decision(&payload, lazoo_tool, turn) {
                     crate::PermissionDecision::Decline
                 } else {
                     match observer {
@@ -1400,17 +1393,29 @@ fn interactive_command(
             }
             command = command
                 .env("DISABLE_AUTOUPDATER", "1")
-                .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
-                .args([
+                .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
+            // Lazoo's PreToolUse hook gates every turn in both launches; its deny also holds
+            // under bypassPermissions, so a narrower turn on this session stays gated.
+            command = if request.full_access() {
+                // These tools wait for an answer even when a hook allows them, and Lazoo's view
+                // takes no input.
+                command.args([
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--disallowedTools",
+                    "AskUserQuestion,EnterPlanMode,ExitPlanMode",
+                ])
+            } else {
+                command.args([
                     "--restricted",
                     "--tools",
                     "Bash,Read,Write,Edit,Glob,Grep,ToolSearch",
-                    "--strict-mcp-config",
                     "--permission-mode",
                     "manual",
-                    "--no-chrome",
-                    "--settings",
                 ])
+            };
+            command = command
+                .args(["--strict-mcp-config", "--no-chrome", "--settings"])
                 .arg(generated[0].path.as_os_str())
                 .arg("--mcp-config")
                 .arg(generated[1].path.as_os_str());
@@ -1457,14 +1462,10 @@ fn prepare_generated_config(
             fs::create_dir_all(&root)?;
             let settings = root.join("settings.json");
             let mcp = root.join("mcp.json");
-            let hook = |event: &str| json!({"type":"command","command":format!("{command} {event}"),"timeout":600,"onFailure":"block"});
-            let hooks_json = json!({"hooks":{"SessionStart":[{"hooks":[hook("SessionStart")] }],"UserPromptSubmit":[{"hooks":[hook("UserPromptSubmit")] }],"MessageDisplay":[{"hooks":[hook("MessageDisplay")] }],"PreToolUse":[{"matcher":"*","hooks":[hook("PreToolUse")] }],"PostToolUse":[{"matcher":"*","hooks":[hook("PostToolUse")] }],"Stop":[{"hooks":[hook("Stop")] }],"StopFailure":[{"hooks":[hook("StopFailure")] }]}});
-            let mut hooks_json = hooks_json;
-            hooks_json["statusLine"] =
-                json!({"type":"command","command":format!("{command} StatusLine")});
-            hooks_json["disableRemoteControl"] = json!(true);
-            hooks_json["remoteControlAtStartup"] = json!(false);
-            fs::write(&settings, serde_json::to_vec(&hooks_json)?)?;
+            fs::write(
+                &settings,
+                serde_json::to_vec(&claude_settings(&command, request))?,
+            )?;
             fs::write(
                 &mcp,
                 serde_json::to_vec(&claude_mcp_config(
@@ -1527,6 +1528,19 @@ fn claude_mcp_config(url: &str, authorization: &str) -> Value {
     }}})
 }
 
+/// The generated `--settings` file: Lazoo's hooks and status line, never the owner's settings.
+fn claude_settings(command: &str, request: &SessionRequest) -> Value {
+    let hook = |event: &str| json!({"type":"command","command":format!("{command} {event}"),"timeout":600,"onFailure":"block"});
+    let mut hooks_json = json!({"hooks":{"SessionStart":[{"hooks":[hook("SessionStart")] }],"UserPromptSubmit":[{"hooks":[hook("UserPromptSubmit")] }],"MessageDisplay":[{"hooks":[hook("MessageDisplay")] }],"PreToolUse":[{"matcher":"*","hooks":[hook("PreToolUse")] }],"PostToolUse":[{"matcher":"*","hooks":[hook("PostToolUse")] }],"Stop":[{"hooks":[hook("Stop")] }],"StopFailure":[{"hooks":[hook("StopFailure")] }]}});
+    hooks_json["statusLine"] = json!({"type":"command","command":format!("{command} StatusLine")});
+    hooks_json["disableRemoteControl"] = json!(true);
+    hooks_json["remoteControlAtStartup"] = json!(false);
+    if request.full_access() {
+        // Without this the bypass launch stops at a confirmation dialog nobody can answer.
+        hooks_json["skipDangerousModePermissionPrompt"] = json!(true);
+    }
+    hooks_json
+}
 fn antigravity_hook_command(helper: &Path, event: &str) -> Result<String, ProviderError> {
     let system_root = std::env::var("SystemRoot")
         .map_err(|_| ProviderError::Protocol("SystemRoot is unavailable".to_owned()))?;
@@ -1799,6 +1813,12 @@ fn native_read_only_safe(payload: &Value) -> bool {
             | "toolsearch"
     )
 }
+/// Whether a native tool call is declined before the approval gate sees it: a tool Lazoo does not
+/// know (unless the turn has full access), or anything but a plain read on a read-only turn.
+fn refused_without_a_decision(payload: &Value, lazoo_tool: bool, turn: &TurnRequest) -> bool {
+    (!lazoo_tool && !turn.full_access() && !known_native_tool(payload))
+        || (turn.read_only && !native_read_only_safe(payload))
+}
 fn known_native_tool(payload: &Value) -> bool {
     matches!(
         native_tool_name(payload)
@@ -1943,6 +1963,87 @@ mod tests {
             assert!(debug.contains(name), "{name} is not removed: {debug}");
         }
         assert!(!debug.contains("CLAUDE_CONFIG_DIR"), "{debug}");
+    }
+
+    fn launch(provider: crate::ProviderKind, mode: Option<&str>) -> String {
+        let directory = tempfile::tempdir().unwrap();
+        let generated = ["settings.json", "mcp.json"].map(|name| super::GeneratedFile {
+            path: directory.path().join(name),
+            digest: String::new(),
+        });
+        let mut request = crate::SessionRequest::new(directory.path());
+        request.permission_mode = mode.map(str::to_owned);
+        let command = super::interactive_command(
+            provider,
+            lazoo_runtime::TerminalCommand::new("native", directory.path(), 80, 24),
+            &request,
+            &generated,
+        );
+        format!("{command:?}")
+    }
+
+    #[test]
+    fn only_a_full_access_session_launches_claude_with_its_bypass() {
+        use crate::ProviderKind::{Antigravity, ClaudeCode};
+        for mode in [None, Some("ask"), Some("accept-edits"), Some("auto")] {
+            let claude = launch(ClaudeCode, mode);
+            assert!(claude.contains("--restricted"), "{claude}");
+            assert!(claude.contains("--tools"), "{claude}");
+            assert!(claude.contains("manual"), "{claude}");
+            assert!(!claude.contains("bypassPermissions"), "{claude}");
+        }
+        let claude = launch(ClaudeCode, Some("full-access"));
+        assert!(claude.contains("bypassPermissions"), "{claude}");
+        assert!(!claude.contains("--restricted"), "{claude}");
+        assert!(!claude.contains("--tools"), "{claude}");
+        assert!(claude.contains("--strict-mcp-config"), "{claude}");
+        assert!(claude.contains("--settings"), "{claude}");
+        assert!(
+            claude.contains("AskUserQuestion,EnterPlanMode,ExitPlanMode"),
+            "nobody can answer these in a read-only view: {claude}"
+        );
+        let agy = launch(Antigravity, Some("full-access"));
+        assert!(
+            !agy.contains("skip-permissions"),
+            "the hook approves: {agy}"
+        );
+    }
+
+    #[test]
+    fn claude_settings_accept_the_bypass_dialog_only_for_full_access_and_keep_the_hooks() {
+        for (mode, accepted) in [("ask", false), ("auto", false), ("full-access", true)] {
+            let settings = super::claude_settings(
+                "hook",
+                &crate::SessionRequest::new(".").with_permission_mode(mode),
+            );
+            assert_eq!(
+                settings.get("skipDangerousModePermissionPrompt"),
+                accepted.then_some(&json!(true)),
+                "{mode}"
+            );
+            assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
+        }
+    }
+
+    #[test]
+    fn a_full_access_turn_admits_unknown_tools_and_a_read_only_one_never_does() {
+        let refused = |turn: &crate::TurnRequest, tool: &str| {
+            super::refused_without_a_decision(&json!({"tool_name": tool}), false, turn)
+        };
+        let full = crate::TurnRequest::new("x").with_permission_mode("full-access");
+        for tool in ["WebFetch", "Task", "Bash", "Read"] {
+            assert!(!refused(&full, tool), "{tool}");
+        }
+        for mode in ["ask", "accept-edits", "auto"] {
+            let turn = crate::TurnRequest::new("x").with_permission_mode(mode);
+            assert!(refused(&turn, "WebFetch"), "{mode}");
+            assert!(!refused(&turn, "Bash"), "{mode}");
+        }
+        let read_only = full.read_only();
+        for tool in ["WebFetch", "Task", "Bash", "Write"] {
+            assert!(refused(&read_only, tool), "{tool}");
+        }
+        assert!(!refused(&read_only, "Read"));
     }
 
     #[test]
