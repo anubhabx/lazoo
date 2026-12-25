@@ -424,10 +424,12 @@ impl ProviderSession for OpenCodeHttpSession {
         if self.poisoned.load(Ordering::Acquire) {
             return false;
         }
+        // A busy lock (stop, cancel, resource accounting) says nothing about view support, so only
+        // a process seen to have exited counts against it.
         self.child.as_ref().is_some_and(|child| {
-            child
+            !child
                 .try_lock()
-                .is_ok_and(|mut child| child.try_wait().ok().flatten().is_none())
+                .is_ok_and(|mut child| matches!(child.try_wait(), Ok(Some(_))))
         })
     }
     fn open_native_view(&self) -> AdapterFuture<'_, Option<crate::NativeViewLease>> {
@@ -1385,6 +1387,31 @@ mod tests {
             },
             seen_rx,
         )
+    }
+
+    #[tokio::test]
+    async fn a_busy_process_lock_is_not_reported_as_an_unsupported_view() {
+        let (mut session, _) = mock_session("").await;
+        let shell = std::env::var_os("COMSPEC").unwrap();
+        let child = JobChild::spawn(&JobCommand::new(shell, std::env::temp_dir()).args([
+            "/d",
+            "/c",
+            "ping -n 30 127.0.0.1 >nul",
+        ]))
+        .unwrap();
+        let child = Arc::new(Mutex::new(child));
+        session.child = Some(Arc::clone(&child));
+
+        assert!(session.native_view_available());
+        let busy = child.lock().await;
+        assert!(session.native_view_available());
+        drop(busy);
+
+        let mut child = child.lock().await;
+        child.terminate_tree(1).unwrap();
+        child.wait().await.unwrap();
+        drop(child);
+        assert!(!session.native_view_available());
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -35,12 +35,15 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::native_view::NativeViewBackend;
+use crate::native_view::{NativeViewBackend, Refusals};
 use crate::{CommandSpec, NativeViewLaunchDescriptor, NativeViewLease, ProviderError};
 
 const TOKEN_ENV: &str = "OPENCODE_SERVER_PASSWORD";
 const DIRECTORY_HEADER: &str = "x-opencode-directory";
-const MAX_BODY: usize = 512 * 1024;
+/// What one proxied reply may hold; message history is the long one. Viewer requests carry no
+/// body (GET and HEAD only) and their headers are capped separately below.
+// ponytail: buffered whole, so 8 connections can hold 64 MiB at once. Stream it if that matters.
+const MAX_RESPONSE_BODY: usize = 8 * 1024 * 1024;
 const MAX_METADATA_BODY: usize = 4 * 1024 * 1024;
 const MAX_SSE_EVENT: usize = 64 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -144,7 +147,8 @@ async fn accept(listener: TcpListener, state: Arc<State>, mut closed: watch::Rec
                     let handler_state = Arc::clone(&task_state);
                 let mut builder = http1::Builder::new();
                 builder.timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT).max_buf_size(64 * 1024).max_headers(32);
-                let connection = builder.serve_connection(TokioIo::new(stream), service_fn(move |request| handle(Arc::clone(&handler_state), request)));
+                let refusals = Arc::new(Mutex::new(Refusals::default()));
+                let connection = builder.serve_connection(TokioIo::new(stream), service_fn(move |request| handle(Arc::clone(&handler_state), Arc::clone(&refusals), request)));
                     tokio::select! { result = connection => { let _ = result; } changed = task_closed.changed() => { let _ = changed; } }
                     task_state.connections.fetch_sub(1, Ordering::AcqRel);
                 drop(permit);
@@ -156,14 +160,28 @@ async fn accept(listener: TcpListener, state: Arc<State>, mut closed: watch::Rec
 
 async fn handle(
     state: Arc<State>,
+    refusals: Arc<Mutex<Refusals>>,
     request: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    Ok(
-        match timeout(IO_TIMEOUT, handle_inner(state, request)).await {
-            Ok(response) => response,
-            Err(_) => refuse(StatusCode::GATEWAY_TIMEOUT),
-        },
-    )
+    // Method and path only: the query and body can quote the conversation.
+    let route = format!("{} {}", request.method(), request.uri().path());
+    let response = match timeout(IO_TIMEOUT, handle_inner(state, request)).await {
+        Ok(response) => response,
+        Err(_) => refuse(StatusCode::GATEWAY_TIMEOUT),
+    };
+    let status = response.status();
+    if matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::PAYLOAD_TOO_LARGE
+    ) && let Some(route) = refusals.lock().unwrap().first(&route)
+    {
+        tracing::warn!(
+            route,
+            status = status.as_u16(),
+            "refused an OpenCode viewer request"
+        );
+    }
+    Ok(response)
 }
 async fn handle_inner(state: Arc<State>, request: Request<Incoming>) -> Response<Body> {
     if state.closed.load(Ordering::Acquire) {
@@ -373,7 +391,7 @@ async fn bounded_response(response: Response<Incoming>) -> Response<Body> {
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<usize>().ok())
-        .is_some_and(|length| length > MAX_BODY)
+        .is_some_and(|length| length > MAX_RESPONSE_BODY)
     {
         return refuse(StatusCode::PAYLOAD_TOO_LARGE);
     }
@@ -558,7 +576,7 @@ fn sanitize_models(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 async fn bounded_collect(body: Incoming) -> Result<Bytes, StatusCode> {
-    bounded_collect_with_limit(body, MAX_BODY).await
+    bounded_collect_with_limit(body, MAX_RESPONSE_BODY).await
 }
 async fn bounded_collect_with_limit(
     mut body: Incoming,
@@ -989,6 +1007,123 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
         String::from_utf8(response).unwrap()
+    }
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A bridge whose upstream answers with as many bytes as the request's `limit` asks for.
+    async fn sized_bridge() -> (NativeViewLease, SocketAddr, String, String) {
+        let upstream = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let upstream_address = upstream.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = upstream.accept().await else {
+                    return;
+                };
+                let service = service_fn(|request: Request<Incoming>| async move {
+                    let length = request
+                        .uri()
+                        .query()
+                        .and_then(|query| query.split("limit=").nth(1))
+                        .and_then(|limit| limit.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(vec![b'x'; length]))))
+                });
+                tokio::spawn(http1::Builder::new().serve_connection(TokioIo::new(stream), service));
+            }
+        });
+        let cwd = std::env::current_dir().unwrap();
+        let lease = open(OpenCodeNativeViewConfig {
+            executable: PathBuf::from("opencode"),
+            cwd: cwd.clone(),
+            session_id: "ses_active".to_owned(),
+            upstream: upstream_address,
+            upstream_password: "upstream-secret".to_owned(),
+            launch_environment: lazoo_runtime::LaunchEnvironment::default(),
+        })
+        .await
+        .unwrap();
+        let NativeViewLaunchDescriptor::Remote {
+            remote_url,
+            command,
+        } = lease.launch_descriptor()
+        else {
+            panic!("remote view");
+        };
+        let address = remote_url.trim_start_matches("http://").parse().unwrap();
+        let basic =
+            basic_header(&command.env[&std::ffi::OsString::from(TOKEN_ENV)].to_string_lossy());
+        let directory = cwd
+            .to_string_lossy()
+            .replace('\\', "%5C")
+            .replace(':', "%3A")
+            .replace(' ', "+");
+        (lease, address, basic, directory)
+    }
+
+    #[tokio::test]
+    async fn bridge_serves_long_history_up_to_the_response_limit() {
+        let (lease, address, basic, directory) = sized_bridge().await;
+        for (length, status) in [
+            (600 * 1024, "HTTP/1.1 200"),
+            (8 * 1024 * 1024, "HTTP/1.1 200"),
+            (8 * 1024 * 1024 + 1, "HTTP/1.1 413"),
+        ] {
+            let history = raw_get(address, &format!("GET /session/ses_active/message?directory={directory}&limit={length} HTTP/1.1\r\nHost: localhost\r\nAuthorization: {basic}\r\nConnection: close\r\n\r\n")).await;
+            assert!(history.starts_with(status), "{length}: {}", &history[..40]);
+        }
+        lease.close();
+    }
+
+    #[tokio::test]
+    async fn bridge_logs_each_refused_route_once_per_connection_without_its_query() {
+        let log = Log::default();
+        let writer = log.clone();
+        // Thread-local: this runtime has one thread, so the bridge's tasks log here too.
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .json()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        let (lease, address, basic, _) = sized_bridge().await;
+        let refused = |method: &str, path: &str, connection: &str| {
+            format!(
+                "{method} {path}?note=not-for-the-log HTTP/1.1\r\nHost: localhost\r\nAuthorization: {basic}\r\nConnection: {connection}\r\n\r\n"
+            )
+        };
+        let requests = [
+            refused("GET", "/session/ses_active/diff", "keep-alive"),
+            refused("GET", "/session/ses_active/diff", "keep-alive"),
+            refused("POST", "/session/ses_active/abort", "close"),
+        ]
+        .concat();
+        let replies = raw_get(address, &requests).await;
+        assert_eq!(replies.matches("HTTP/1.1 403").count(), 3, "{replies}");
+        lease.close();
+
+        let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        for route in [
+            "GET /session/ses_active/diff",
+            "POST /session/ses_active/abort",
+        ] {
+            let needle = format!("\"route\":\"{route}\"");
+            assert_eq!(output.matches(&needle).count(), 1, "{output}");
+        }
+        assert!(!output.contains("not-for-the-log"), "{output}");
     }
 
     #[tokio::test]
