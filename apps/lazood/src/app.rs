@@ -1146,8 +1146,14 @@ impl App {
             )?;
             return Err(error);
         }
+        // A session launches from the employee's ceiling, except one reserved for a memory
+        // summary: that work is read-only, so it never gets a bypass launch.
+        let ceiling = match self.store.is_memory_summary_session(session_id) {
+            Ok(false) => employee.authority_mode,
+            Ok(true) | Err(_) => AuthorityMode::Ask,
+        };
         let mut session_request = SessionRequest::new(working_directory)
-            .with_permission_mode(authority_permission_mode(employee.authority_mode));
+            .with_permission_mode(authority_permission_mode(ceiling));
         if native_workspace_provider {
             session_request = session_request.with_native_workspace_trust_approved();
         }
@@ -1731,6 +1737,7 @@ const fn authority_permission_mode(authority: AuthorityMode) -> &'static str {
         AuthorityMode::Ask => "ask",
         AuthorityMode::SelfDecision => "accept-edits",
         AuthorityMode::FullAutonomy => "auto",
+        AuthorityMode::FullAccess => "full-access",
     }
 }
 

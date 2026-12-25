@@ -2414,6 +2414,7 @@ const fn authority_rank(authority: AuthorityMode) -> u8 {
         AuthorityMode::Ask => 0,
         AuthorityMode::SelfDecision => 1,
         AuthorityMode::FullAutonomy => 2,
+        AuthorityMode::FullAccess => 3,
     }
 }
 

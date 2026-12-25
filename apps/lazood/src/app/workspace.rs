@@ -203,6 +203,7 @@ impl App {
                 AuthorityMode::Ask,
                 AuthorityMode::SelfDecision,
                 AuthorityMode::FullAutonomy,
+                AuthorityMode::FullAccess,
             ],
             start: vec![
                 WorkspaceStartAction {
@@ -280,6 +281,7 @@ fn lead_authority_modes(
         AuthorityMode::Ask,
         AuthorityMode::SelfDecision,
         AuthorityMode::FullAutonomy,
+        AuthorityMode::FullAccess,
     ]
     .into_iter()
     .filter(|authority| {
@@ -570,6 +572,15 @@ mod tests {
                 AuthorityMode::Ask,
                 AuthorityMode::SelfDecision,
                 AuthorityMode::FullAutonomy
+            ]
+        );
+        assert_eq!(
+            lead_authority_modes(ProviderKind::Codex, AuthorityMode::FullAccess),
+            vec![
+                AuthorityMode::Ask,
+                AuthorityMode::SelfDecision,
+                AuthorityMode::FullAutonomy,
+                AuthorityMode::FullAccess
             ]
         );
         assert_eq!(

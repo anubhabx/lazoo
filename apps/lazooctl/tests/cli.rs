@@ -1131,6 +1131,22 @@ fn task_cli_maps_the_complete_workflow_and_turn_authority() {
     assert_eq!(params["taskId"], TASK_ID);
     assert_eq!(params["authorityMode"], "self-decision");
 
+    let full_access = Cli::try_parse_from([
+        "lazooctl",
+        "turn",
+        "submit",
+        CONVERSATION_ID,
+        "--authority-mode",
+        "full-access",
+        "--text",
+        "continue",
+    ])
+    .unwrap();
+    assert_eq!(
+        command_request(&full_access.command).1["authorityMode"],
+        "full-access"
+    );
+
     let default_turn = Cli::try_parse_from([
         "lazooctl",
         "turn",

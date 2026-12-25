@@ -31,6 +31,7 @@ pub enum ApprovalPolicyOutcome {
 /// Authority is policy, not prompt text. The most restrictive applicable rule wins:
 /// `ask` always waits for the local user, `self-decision` may act inside its assigned scope
 /// but must wait when the provider asks to widen that scope, and `full-autonomy` proceeds.
+/// `full-access` proceeds as well; what sets it apart is the sandbox the provider adapter drops.
 // ponytail: scope expansion is the only capability axis today; add per-capability rules
 // (network, connectors, integration) when a provider reports them distinctly.
 #[must_use]
@@ -41,7 +42,7 @@ pub const fn approval_policy(
     match authority {
         AuthorityMode::Ask => ApprovalPolicyOutcome::RequireUser,
         AuthorityMode::SelfDecision if scope_expansion => ApprovalPolicyOutcome::RequireUser,
-        AuthorityMode::SelfDecision | AuthorityMode::FullAutonomy => {
+        AuthorityMode::SelfDecision | AuthorityMode::FullAutonomy | AuthorityMode::FullAccess => {
             ApprovalPolicyOutcome::AutoApprove
         }
     }

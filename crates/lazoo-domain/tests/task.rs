@@ -110,6 +110,21 @@ fn effective_authority_is_the_most_restrictive_ceiling() {
 }
 
 #[test]
+fn full_access_is_the_widest_ceiling_and_never_survives_a_narrower_one() {
+    let full = AuthorityMode::FullAccess;
+    assert_eq!(effective_authority(full, full, full), full);
+    for narrower in [
+        AuthorityMode::Ask,
+        AuthorityMode::SelfDecision,
+        AuthorityMode::FullAutonomy,
+    ] {
+        assert_eq!(effective_authority(narrower, full, full), narrower);
+        assert_eq!(effective_authority(full, narrower, full), narrower);
+        assert_eq!(effective_authority(full, full, narrower), narrower);
+    }
+}
+
+#[test]
 fn task_state_machine_allows_only_the_approved_transitions() {
     let allowed = [
         (TaskState::Proposed, TaskState::Accepted),

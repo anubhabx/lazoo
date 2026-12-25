@@ -30,6 +30,7 @@ use super::{App, ManagedSession, SessionBackend, SessionBackendFuture};
 #[derive(Clone)]
 struct SummaryBackend {
     output: Arc<Mutex<String>>,
+    session_modes: Arc<Mutex<Vec<Option<String>>>>,
     decisions: Arc<Mutex<Vec<PermissionDecision>>>,
     starts: Arc<AtomicUsize>,
     stops: Arc<AtomicUsize>,
@@ -106,10 +107,14 @@ impl SessionBackend for SummaryBackend {
     fn start<'a>(
         &'a self,
         _provider: ProviderKind,
-        _request: &'a SessionRequest,
+        request: &'a SessionRequest,
     ) -> SessionBackendFuture<'a> {
         Box::pin(async move {
             self.starts.fetch_add(1, Ordering::SeqCst);
+            self.session_modes
+                .lock()
+                .unwrap()
+                .push(request.permission_mode.clone());
             Ok(Box::new(SummarySession {
                 output: Arc::clone(&self.output),
                 decisions: Arc::clone(&self.decisions),
@@ -146,7 +151,8 @@ fn fixture(
             model: Some("gpt6".into()),
             reasoning_effort: None,
             native_settings: json!({}),
-            authority_mode: AuthorityMode::Ask,
+            // The widest ceiling: summary work must stay restricted even here.
+            authority_mode: AuthorityMode::FullAccess,
             checkout_policy: EmployeeCheckoutPolicy::Isolated,
             activation_policy: ActivationPolicy::Manual,
             idle_timeout_seconds: 0,
@@ -271,6 +277,7 @@ fn fixture(
     store.enqueue_memory_summary(&archive).unwrap();
     let backend = SummaryBackend {
         output: Arc::new(Mutex::new(output.into())),
+        session_modes: Arc::new(Mutex::new(Vec::new())),
         decisions: Arc::new(Mutex::new(Vec::new())),
         starts: Arc::new(AtomicUsize::new(0)),
         stops: Arc::new(AtomicUsize::new(0)),
@@ -328,6 +335,11 @@ async fn memory_worker_fake_backend_completes_typed_records_and_denies_commands(
             .unwrap()
             .iter()
             .all(|request| request.read_only)
+    );
+    assert_eq!(
+        *backend.session_modes.lock().unwrap(),
+        vec![Some("ask".to_owned())],
+        "a summary session never launches from the employee's full-access ceiling"
     );
     assert_eq!(backend.stops.load(Ordering::SeqCst), 1);
 }

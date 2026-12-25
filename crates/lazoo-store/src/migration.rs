@@ -84,6 +84,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
         include_str!("../../../migrations/0022_account_usage.sql"),
     ),
     (23, include_str!("../../../migrations/0023_extensions.sql")),
+    (24, include_str!("../../../migrations/0024_full_access.sql")),
 ];
 
 pub fn apply_migrations(connection: &mut Connection) -> Result<(), StoreError> {

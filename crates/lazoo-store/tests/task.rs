@@ -925,6 +925,60 @@ fn delegation_rejects_wrong_actor_session_self_assignment_and_authority_expansio
 }
 
 #[test]
+fn a_full_access_child_needs_a_full_access_parent_and_assignee() {
+    let temporary = tempdir().unwrap();
+    let store = Store::open_path(temporary.path().join("lazoo.db")).unwrap();
+    let create = |name: &str, authority| {
+        store
+            .create_employee(&employee_with(name, authority, true, true))
+            .unwrap()
+            .employee
+    };
+    let lead = create("Rhea", AuthorityMode::FullAccess);
+    let full = create("Mira", AuthorityMode::FullAccess);
+    let autonomous = create("Noor", AuthorityMode::FullAutonomy);
+    let conversation_id = create_conversation(&store, "conversation", lead.id);
+    let wide = root_task(&store, "wide", conversation_id, AuthorityMode::FullAccess);
+    let narrow = root_task(
+        &store,
+        "narrow",
+        conversation_id,
+        AuthorityMode::FullAutonomy,
+    );
+    assert_eq!(wide.effective_authority, AuthorityMode::FullAccess);
+    let actor = MessageEndpoint {
+        employee_id: lead.id,
+        session_id: Some(warm_session(&store, "lead", lead.id)),
+    };
+    let roster_revision = store.roster_snapshot().unwrap().revision;
+    let delegate = |key: &str, parent, assignee, authority| {
+        store.delegate_task(&delegate_input(
+            key,
+            parent,
+            actor,
+            assignee,
+            authority,
+            roster_revision,
+        ))
+    };
+
+    let requested = Some(AuthorityMode::FullAccess);
+    for (key, parent, assignee) in [
+        ("above-parent", narrow.id, full.id),
+        ("above-assignee", wide.id, autonomous.id),
+    ] {
+        assert!(matches!(
+            delegate(key, parent, assignee, requested).unwrap_err(),
+            StoreError::TaskAuthorityExpansion { .. }
+        ));
+    }
+    let allowed = delegate("allowed", wide.id, full.id, requested)
+        .unwrap()
+        .task;
+    assert_eq!(allowed.effective_authority, AuthorityMode::FullAccess);
+}
+
+#[test]
 fn delegation_rejects_stale_roster_and_unavailable_assignee_without_writes() {
     let temporary = tempdir().unwrap();
     let store = Store::open_path(temporary.path().join("lazoo.db")).unwrap();

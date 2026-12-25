@@ -2065,7 +2065,8 @@ fn parse_authority_mode(value: &str) -> Result<AuthorityMode, String> {
         "ask" => Ok(AuthorityMode::Ask),
         "self-decision" => Ok(AuthorityMode::SelfDecision),
         "full-autonomy" => Ok(AuthorityMode::FullAutonomy),
-        _ => Err("expected ask, self-decision, or full-autonomy".to_owned()),
+        "full-access" => Ok(AuthorityMode::FullAccess),
+        _ => Err("expected ask, self-decision, full-autonomy, or full-access".to_owned()),
     }
 }
 

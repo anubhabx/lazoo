@@ -1316,6 +1316,7 @@ fn delegated_preamble(authority: AuthorityMode) -> String {
             "full-autonomy",
             "actions are approved without asking the user",
         ),
+        AuthorityMode::FullAccess => ("full-access", "nothing is asked and no sandbox limits you"),
     };
     format!(
         "[Lazoo delegated task] Your authority is {name}: {meaning}. The agent that delegated \
