@@ -186,13 +186,18 @@ export class TerminalManager {
     return entry;
   }
 
-  /** Put the xterm into a container; the instance survives re-mounting. */
+  /**
+   * Put the xterm into a container; the instance survives re-mounting. A pane keeps its container
+   * when its session is replaced, so what the last session left there goes.
+   */
   mount(sessionId: string, container: HTMLElement) {
     const entry = this.ensure(sessionId);
     const element = entry.terminal.element;
     if (element) {
-      if (element.parentElement !== container) container.appendChild(element);
+      if (element.parentElement !== container)
+        container.replaceChildren(element);
     } else {
+      container.replaceChildren();
       entry.terminal.open(container);
       // The DOM renderer paints at once; WebGL attaches when the open settles,
       // so creating its context never blocks the page transition.

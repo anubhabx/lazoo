@@ -236,3 +236,15 @@ it("keeps the space around a terminal on the terminal, where fitting subtracts i
   expect(getComputedStyle(terminal).paddingRight).toBe("6px");
   host.remove();
 });
+
+it("shows only the new terminal when a pane moves on to another session", () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  manager.mount(SESSION, container);
+  manager.mount("session-2", container);
+  const next = manager.get("session-2")!.terminal.element;
+  expect([...container.children]).toEqual([next]);
+  manager.mount(SESSION, container);
+  const first = manager.get(SESSION)!.terminal.element;
+  expect([...container.children]).toEqual([first]);
+  container.remove();
+});
