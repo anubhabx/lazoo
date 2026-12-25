@@ -1160,14 +1160,7 @@ impl App {
         if let Some(effort) = employee.reasoning_effort.clone() {
             session_request = session_request.with_effort(effort);
         }
-        if matches!(
-            provider,
-            ProviderKind::Codex
-                | ProviderKind::OpenCode
-                | ProviderKind::ClaudeCode
-                | ProviderKind::Antigravity
-                | ProviderKind::GitHubCopilot
-        ) {
+        if provider_has_collaboration_tools(provider) {
             session_request = session_request.with_tools(tools::collaboration_tools());
         }
         if let Some(native_session_id) = resume.native_session_id() {
@@ -1724,6 +1717,17 @@ fn start_failure_message(error: &ProviderError) -> String {
 /// observer applies the daemon's read-only guard; Grok Build remains excluded.
 pub(crate) const fn provider_runs_memory_summaries(provider: ProviderKind) -> bool {
     provider_enforces_authority(provider, AuthorityMode::Ask)
+}
+
+const fn provider_has_collaboration_tools(provider: ProviderKind) -> bool {
+    matches!(
+        provider,
+        ProviderKind::Codex
+            | ProviderKind::OpenCode
+            | ProviderKind::ClaudeCode
+            | ProviderKind::Antigravity
+            | ProviderKind::GitHubCopilot
+    )
 }
 
 const fn authority_permission_mode(authority: AuthorityMode) -> &'static str {

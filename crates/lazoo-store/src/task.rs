@@ -1269,6 +1269,12 @@ impl Store {
         Ok(result)
     }
 
+    /// The reported evidence or final reply of a task; see [`final_output`].
+    pub fn task_final_output(&self, task_id: Uuid) -> Result<Option<String>, StoreError> {
+        let connection = self.lock()?;
+        final_output(&connection, task_id)
+    }
+
     pub fn cancel_task(&self, input: &CancelTaskInput) -> Result<TaskMutationResult, StoreError> {
         validate_message_command_key(&input.idempotency_key)?;
         validate_task_evidence(&input.evidence)?;
@@ -2300,6 +2306,48 @@ fn roster_configuration_unchanged(
         }
     }
     Ok(true)
+}
+
+/// What a task produced: the evidence its employee reported with `task_report`, else the reply
+/// of its dispatch turn. `task_wait` and the result notice both read this.
+pub(crate) fn final_output(
+    connection: &Connection,
+    task_id: Uuid,
+) -> Result<Option<String>, StoreError> {
+    // Report rows carry no message; rows projected from a turn always do.
+    let report: Option<String> = connection
+        .query_row(
+            "SELECT detail_json FROM task_evidence
+             WHERE task_id = ?1 AND actor_kind = 'employee' AND message_id IS NULL
+               AND kind IN ('completed', 'failed')
+             ORDER BY sequence DESC LIMIT 1",
+            [task_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(report) = report.filter(|detail| detail != "{}") {
+        return Ok(Some(report));
+    }
+    let Some(turn_id) =
+        query_task_dispatch(connection, task_id)?.and_then(|dispatch| dispatch.turn_id)
+    else {
+        return Ok(None);
+    };
+    let mut statement = connection.prepare(
+        "SELECT payload_json FROM conversation_turn_events
+         WHERE turn_id = ?1 ORDER BY sequence DESC",
+    )?;
+    let rows = statement.query_map([turn_id.to_string()], |row| row.get::<_, String>(0))?;
+    for payload in rows {
+        let payload: Value = serde_json::from_str(&payload?)?;
+        // A terminal update's output is a shell's, not the employee's reply.
+        if payload["type"] != "terminalUpdate"
+            && let Some(output) = payload["output"].as_str()
+        {
+            return Ok(Some(output.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 fn require_route_ready_assignee(

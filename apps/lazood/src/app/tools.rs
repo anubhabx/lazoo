@@ -23,12 +23,20 @@ use serde_json::{Value, json};
 use tokio::time::{Duration, Instant, sleep};
 use uuid::Uuid;
 
-use super::{App, incident::incident_store_error, task::task_store_error, truncate_utf8};
+use super::{App, incident::incident_store_error, task::task_store_error};
 
-const MAX_WAIT_SECONDS: u64 = 600;
+/// Below the MCP bridge's 300 s callback cut-off.
+const MAX_WAIT_SECONDS: u64 = 270;
 const DEFAULT_WAIT_SECONDS: u64 = 60;
 const MAX_WAIT_TASKS: usize = 64;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+/// The bridge replaces a longer result, after its items were already marked as read. These
+/// `task_wait` shares are all measured in JSON-escaped bytes and leave room for the fixed fields.
+const MAX_WAIT_RESULT_BYTES: usize = 63 * 1024;
+const MAX_WAIT_OUTPUTS_BYTES: usize = 32 * 1024;
+/// Shared by the objectives, and again by the failure messages, of one `task_wait`.
+const MAX_WAIT_PREVIEWS_BYTES: usize = 4 * 1024;
+const MAX_PREVIEW_BYTES: usize = 1024;
 
 /// The versioned tool catalog declared to every daemon-managed Codex session.
 #[allow(clippy::too_many_lines)] // The catalog is one declaration, read top to bottom.
@@ -36,23 +44,29 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "memory_search".to_owned(),
-            description: "Search saved memory only within the current conversation's project. The caller cannot select another project, employee, conversation, task, or branch. Results retain source citations.".to_owned(),
+            description: "Search saved memory only within the current conversation's project. The caller cannot select another project, employee, conversation, task, or branch. Results retain source citations. Read-only.".to_owned(),
             input_schema: json!({"type":"object","required":["query"],"properties":{"query":{"type":"string","maxLength":512},"types":{"type":"array","items":{"type":"string","enum":["decision","action","achievement","question","failure","constraint","fact","summary"]}},"limit":{"type":"integer","minimum":1,"maximum":8}},"additionalProperties":false}),
         },
         ToolSpec {
             name: "employees_list".to_owned(),
             description: "List the live Lazoo employee roster: id, name, role, provider, \
                           availability, authority mode, and the rosterRevision that \
-                          task_delegate must cite."
+                          task_delegate must cite. disabled, offline and unverified employees \
+                          refuse delegation; dormant, starting, idle, suspended and failed \
+                          accept it (idle means a session is open, not that the employee is \
+                          free). Read-only."
                 .to_owned(),
             input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolSpec {
             name: "task_delegate".to_owned(),
             description: "Delegate a scoped child task of your current task to another employee \
-                          by id. Cite the rosterRevision from employees_list. Under ask authority \
-                          the task is proposed and waits for the user; otherwise it is accepted \
-                          and dispatched when the worker is free. Authority never widens."
+                          by id. Cite the rosterRevision from employees_list. Each task starts \
+                          with no memory of earlier tasks or of your conversation, so put the \
+                          context it needs in the objective. Under ask authority the task is \
+                          proposed and waits for the user; otherwise it is accepted and \
+                          dispatched when the worker is free. Authority never widens. Changes \
+                          Lazoo state: it creates a task, whose worker may change files."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -72,17 +86,21 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "task_wait".to_owned(),
-            description: "Wait up to timeoutSeconds (default 60, maximum 600) until every listed \
-                          task (default: your current task's unfinished children) reaches a \
-                          terminal state. Returns each task's state, failure, and final output. \
-                          Returns early with `messages` when a peer message arrives for you; \
-                          answer it with message_reply and call task_wait again to keep waiting."
-                .to_owned(),
+            description: format!(
+                "Wait up to timeoutSeconds (default 60, maximum {MAX_WAIT_SECONDS}) until every \
+                 listed task (default: your current task's unfinished children) reaches a \
+                 terminal state. Returns each task's state, failure, and output: the evidence \
+                 its employee gave task_report, or else its final reply; a long one is cut and \
+                 marked outputTruncated. Returns early with `messages` when a peer message \
+                 arrives for you; answer it with message_reply and call task_wait again to keep \
+                 waiting. pendingMessages counts those that did not fit; wait on fewer tasks to \
+                 read them. Changes Lazoo state only by marking what it returns as read."
+            ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "taskIds": {"type": "array", "items": {"type": "string"}},
-                    "timeoutSeconds": {"type": "integer", "minimum": 0, "maximum": 600}
+                    "timeoutSeconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS}
                 },
                 "additionalProperties": false
             }),
@@ -90,8 +108,11 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "task_report".to_owned(),
             description: "Report structured progress, completion, or failure for your current \
-                          task with optional evidence. Completion requires no unfinished child \
-                          tasks."
+                          task with optional evidence. The evidence you give with completed or \
+                          failed is the output the agent that delegated the task receives; \
+                          without it, it receives your final reply. Completion requires no \
+                          unfinished child tasks. Changes Lazoo state: completed and failed end \
+                          the task."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -107,7 +128,7 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "incident_report".to_owned(),
-            description: "Record an operational problem you cannot resolve inside your task,                           with a short title and an explanation. The user sees it as an                           incident; it never changes authority or approves anything."
+            description: "Record an operational problem you cannot resolve inside your task,                           with a short title and an explanation. The user sees it as an                           incident; it never changes authority or approves anything. Changes                           Lazoo state: it records an incident."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -122,7 +143,7 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "incident_list".to_owned(),
-            description: "List open and acknowledged incidents visible to you: those in your                           project and those about you, with the recommended next action."
+            description: "List open and acknowledged incidents visible to you: those in your                           project and those about you, with the recommended next action.                           Read-only."
                 .to_owned(),
             input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
@@ -137,7 +158,8 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
                           employee), citing rosterRevision from employees_list, under the \
                           ordinary delegation guards. If the failure keeps recurring, Lazoo \
                           escalates the incident to the user; a remedy never resolves an \
-                          incident, approves anything, or widens authority."
+                          incident, approves anything, or widens authority. Changes Lazoo \
+                          state: it cancels or creates a task."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -158,20 +180,21 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "message_send".to_owned(),
-            description: "Send a peer message to another employee working in your task tree \
-                          (your lead or a sibling), by employee id. It reaches them between \
-                          turns or inside their task_wait; set waitForReplySeconds (maximum \
-                          600) to block for the reply, which is returned as `reply`. A peer \
-                          message is not an approval and never changes task ownership, \
-                          authority, or permissions."
-                .to_owned(),
+            description: format!(
+                "Send a peer message to another employee working in your task tree (your lead \
+                 or a sibling), by employee id. It reaches them between turns or inside their \
+                 task_wait; set waitForReplySeconds (maximum {MAX_WAIT_SECONDS}) to block for \
+                 the reply, which is returned as `reply`. A peer message is not an approval and \
+                 never changes task ownership, authority, or permissions. Changes Lazoo state: \
+                 it queues a message."
+            ),
             input_schema: json!({
                 "type": "object",
                 "required": ["employeeId", "text"],
                 "properties": {
                     "employeeId": {"type": "string"},
                     "text": {"type": "string"},
-                    "waitForReplySeconds": {"type": "integer", "minimum": 0, "maximum": 600},
+                    "waitForReplySeconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS},
                     "references": references_schema()
                 },
                 "additionalProperties": false
@@ -180,7 +203,8 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "message_reply".to_owned(),
             description: "Reply to a peer message you received, citing its message id. The \
-                          reply returns to the sender's task and threads under that message."
+                          reply returns to the sender's task and threads under that message. \
+                          Changes Lazoo state: it queues a message."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -507,6 +531,11 @@ impl App {
                 .map_err(peer_store_error)?;
             let now = Instant::now();
             if all_terminal || !inbox.is_empty() || now >= deadline {
+                // Read before anything is marked as read, so a failure here loses nothing.
+                let tasks = details
+                    .iter()
+                    .map(|detail| self.task_outcome(detail, details.len()))
+                    .collect::<Result<Vec<Value>, _>>()?;
                 // The lead is reading these outcomes now, so their result notices are delivered
                 // here rather than as a later notice turn.
                 for detail in details
@@ -527,16 +556,17 @@ impl App {
                         tracing::debug!(task_id = %detail.task.id, %error, "child result was not consumed");
                     }
                 }
-                let messages = self.consume_inbox(turn_id, call, &inbox, "task_wait");
+                let tasks = Value::Array(tasks);
+                let room = MAX_WAIT_RESULT_BYTES.saturating_sub(tasks.to_string().len());
+                let fitting = messages_that_fit(&inbox, room);
+                let messages = self.consume_inbox(turn_id, call, &inbox[..fitting], "task_wait");
                 self.publish_events()?;
-                let tasks: Vec<Value> = details
-                    .iter()
-                    .map(|detail| self.task_outcome(detail))
-                    .collect();
+                let pending = inbox.len() - fitting;
                 return Ok(json!({
-                    "timedOut": !all_terminal && messages.is_empty(),
+                    "timedOut": !all_terminal && messages.is_empty() && pending == 0,
                     "tasks": tasks,
                     "messages": messages,
+                    "pendingMessages": pending,
                 }));
             }
             self.ensure_turn_still_waiting(turn_id)?;
@@ -561,35 +591,32 @@ impl App {
         Ok(())
     }
 
-    fn task_outcome(&self, detail: &TaskDetail) -> Value {
-        let output = detail
-            .dispatch
-            .as_ref()
-            .and_then(|dispatch| dispatch.turn_id)
-            .and_then(|turn_id| self.store.get_turn(turn_id).ok())
-            .and_then(|turn| {
-                turn.events.iter().rev().find_map(|event| {
-                    event
-                        .payload
-                        .get("output")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-            })
-            .map(|mut output| {
-                truncate_utf8(&mut output, MAX_OUTPUT_BYTES);
-                output
-            });
-        json!({
+    /// One task as `task_wait` returns it, sized for a result that lists `count` of them.
+    fn task_outcome(&self, detail: &TaskDetail, count: usize) -> Result<Value, RpcError> {
+        let count = count.max(1);
+        let preview_budget = (MAX_WAIT_PREVIEWS_BYTES / count).min(MAX_PREVIEW_BYTES);
+        let output = self
+            .store
+            .task_final_output(detail.task.id)
+            .map_err(task_store_error)?;
+        let kept = output
+            .as_deref()
+            .map(|output| json_prefix(output, MAX_OUTPUT_BYTES, MAX_WAIT_OUTPUTS_BYTES / count));
+        Ok(json!({
             "taskId": detail.task.id,
             "state": detail.task.state,
             "revision": detail.task.revision,
             "assignedEmployeeId": detail.task.assigned_employee_id,
-            "objective": detail.task.objective,
+            "objective": preview(&detail.task.objective, preview_budget),
             "failureCode": detail.task.failure_code,
-            "failureMessage": detail.task.failure_message,
-            "output": output,
-        })
+            "failureMessage": detail
+                .task
+                .failure_message
+                .as_deref()
+                .map(|message| preview(message, preview_budget)),
+            "output": kept,
+            "outputTruncated": kept.map(str::len) != output.as_deref().map(str::len),
+        }))
     }
 
     fn tool_task_report(
@@ -773,6 +800,45 @@ impl App {
             })
             .collect()
     }
+}
+
+/// The longest prefix of `text` within `raw` bytes that JSON encodes in at most `escaped`.
+fn json_prefix(text: &str, raw: usize, escaped: usize) -> &str {
+    let mut used = 0;
+    for (start, character) in text.char_indices() {
+        used += match character {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            other => other.len_utf8(),
+        };
+        if used > escaped || start + character.len_utf8() > raw {
+            return &text[..start];
+        }
+    }
+    text
+}
+
+/// A field the reader already knows or only needs the start of, marked when cut.
+fn preview(text: &str, budget: usize) -> String {
+    let kept = json_prefix(text, budget, budget);
+    if kept.len() < text.len() {
+        format!("{kept}\u{2026}")
+    } else {
+        kept.to_owned()
+    }
+}
+
+/// How many of the oldest messages `room` encoded bytes hold. The rest stay queued, for a
+/// later wait or a notice turn.
+fn messages_that_fit(inbox: &[MessageRecord], mut room: usize) -> usize {
+    inbox
+        .iter()
+        .take_while(|message| {
+            let left = room.checked_sub(peer_message_value(message).to_string().len());
+            room = left.unwrap_or(0);
+            left.is_some()
+        })
+        .count()
 }
 
 fn peer_message_value(message: &MessageRecord) -> Value {
@@ -1038,4 +1104,37 @@ fn remedy_store_error(error: StoreError) -> RpcError {
         _ => return task_store_error(error),
     };
     tool_error(code, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collaboration_tools;
+
+    #[test]
+    fn json_prefix_bounds_both_the_raw_and_the_encoded_size() {
+        for text in ["plain text", "\u{1b}[1m\"q\"\n", "\u{e9}\u{20ac}\\\t\r"] {
+            for limit in 0..40 {
+                let kept = super::json_prefix(text, 40, limit);
+                let encoded = serde_json::to_string(kept).unwrap().len() - 2;
+                assert!(encoded <= limit, "{kept:?} {limit}");
+                assert!(super::json_prefix(text, limit, 400).len() <= limit);
+            }
+            assert_eq!(super::json_prefix(text, 400, 400), text);
+        }
+    }
+
+    #[test]
+    fn advertised_waits_end_before_the_mcp_bridge_cuts_the_call() {
+        // The bridge drops a callback after 300 s.
+        let waits: Vec<u64> = collaboration_tools()
+            .iter()
+            .flat_map(|tool| {
+                ["timeoutSeconds", "waitForReplySeconds"]
+                    .iter()
+                    .filter_map(|name| tool.input_schema["properties"][name]["maximum"].as_u64())
+            })
+            .collect();
+        assert_eq!(waits.len(), 2);
+        assert!(waits.iter().all(|wait| *wait < 300), "{waits:?}");
+    }
 }

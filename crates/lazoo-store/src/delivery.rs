@@ -11,10 +11,9 @@
 
 use chrono::Utc;
 use lazoo_domain::{
-    IncidentNotice, MAX_NOTICE_OUTPUT_BYTES, MAX_TURN_TEXT_BYTES, PeerMessageNotice,
-    TaskResultNotice, render_coalesced_notice_text, render_incident_notice_text,
-    render_peer_message_text, render_task_result_text, validate_peer_message_content,
-    validate_turn_text,
+    IncidentNotice, MAX_TURN_TEXT_BYTES, PeerMessageNotice, TaskResultNotice,
+    render_coalesced_notice_text, render_incident_notice_text, render_peer_message_text,
+    render_task_result_text, validate_peer_message_content, validate_turn_text,
 };
 use lazoo_protocol::{
     CONVERSATION_CONTRACT_V1, ConversationTurnRecord, IncidentEscalation, IncidentPriority,
@@ -434,16 +433,8 @@ fn queue_task_result_tx(
         },
     )?;
     let dispatch = task::query_task_dispatch(transaction, child.id)?;
-    let output = dispatch
-        .as_ref()
-        .and_then(|dispatch| dispatch.turn_id)
-        .map(|turn_id| latest_turn_output(transaction, turn_id))
-        .transpose()?
-        .flatten()
-        .map(|mut output| {
-            truncate_utf8(&mut output, MAX_NOTICE_OUTPUT_BYTES);
-            output
-        });
+    // The renderer bounds the output and says so when it cuts it.
+    let output = task::final_output(transaction, child.id)?;
     let remaining: i64 = transaction.query_row(
         "SELECT COUNT(*) FROM tasks
          WHERE parent_task_id = ?1
@@ -1158,35 +1149,6 @@ pub(crate) fn is_peer_only_turn(
         }
     }
     Ok(true)
-}
-
-fn latest_turn_output(
-    connection: &Connection,
-    turn_id: Uuid,
-) -> Result<Option<String>, StoreError> {
-    let mut statement = connection.prepare(
-        "SELECT payload_json FROM conversation_turn_events
-         WHERE turn_id = ?1 ORDER BY sequence DESC",
-    )?;
-    let rows = statement.query_map([turn_id.to_string()], |row| row.get::<_, String>(0))?;
-    for payload in rows {
-        let payload: Value = serde_json::from_str(&payload?)?;
-        if let Some(output) = payload.get("output").and_then(Value::as_str) {
-            return Ok(Some(output.to_owned()));
-        }
-    }
-    Ok(None)
-}
-
-fn truncate_utf8(value: &mut String, maximum: usize) {
-    if value.len() <= maximum {
-        return;
-    }
-    let mut end = maximum;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value.truncate(end);
 }
 
 fn serialized_name<T: serde::Serialize>(value: T) -> Result<String, StoreError> {

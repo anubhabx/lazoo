@@ -768,9 +768,20 @@ impl App {
             self.raw_frame_cap(turn.conversation_id)
         };
         let observer = AppTurnObserver::new(self.clone(), turn.id, raw_cap);
+        let mut prompt = self.prompt_with_memory(turn);
+        if let Some(task) = submitting.task.as_ref()
+            && task.parent_task_id.is_some()
+        {
+            // Only the provider sees this; the stored turn keeps the text as written.
+            let provider = turn.provider.as_deref().unwrap_or_default();
+            prompt = format!(
+                "{}\n\n{prompt}",
+                delegated_preamble(task.effective_authority, provider)
+            );
+        }
         let turn_request = TurnRequest {
             correlation_id: turn.correlation_id,
-            prompt: self.prompt_with_memory(turn),
+            prompt,
             permission_mode,
             read_only,
         };
@@ -1293,6 +1304,32 @@ fn bounded_event_payload(event: &ProviderEvent) -> (Value, Option<Value>) {
     }
 }
 
+/// What a delegated employee cannot otherwise know: its authority and what its parent reads.
+fn delegated_preamble(authority: AuthorityMode, provider: &str) -> String {
+    let (name, meaning) = match authority {
+        AuthorityMode::Ask => ("ask", "actions that need permission wait for the user"),
+        AuthorityMode::SelfDecision => (
+            "self-decision",
+            "actions inside your workspace are approved for you, and anything wider waits for \
+             the user",
+        ),
+        AuthorityMode::FullAutonomy => (
+            "full-autonomy",
+            "actions are approved without asking the user",
+        ),
+    };
+    let has_tools = provider
+        .parse::<ProviderKind>()
+        .is_ok_and(super::provider_has_collaboration_tools);
+    let result = if has_tools {
+        "Finish with task_report; its evidence is what the agent that delegated this task \
+         receives."
+    } else {
+        "Your final reply is what the agent that delegated this task receives."
+    };
+    format!("[Lazoo delegated task] Your authority is {name}: {meaning}. {result}")
+}
+
 fn provider_error_is_retryable(error: &ProviderError) -> bool {
     matches!(
         error,
@@ -1468,5 +1505,19 @@ pub(super) fn turn_store_error(error: StoreError) -> RpcError {
         code: code.to_owned(),
         message: public_message,
         data,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AuthorityMode, delegated_preamble};
+
+    #[test]
+    fn only_a_session_with_lazoo_tools_is_told_to_report() {
+        let with_tools = delegated_preamble(AuthorityMode::Ask, "codex");
+        assert!(with_tools.contains("task_report"), "{with_tools}");
+        let without = delegated_preamble(AuthorityMode::Ask, "grok-build");
+        assert!(!without.contains("task_report"), "{without}");
+        assert!(without.contains("final reply"), "{without}");
     }
 }
