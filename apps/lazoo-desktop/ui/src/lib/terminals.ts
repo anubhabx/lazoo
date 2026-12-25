@@ -239,6 +239,8 @@ export class TerminalManager {
       });
       entry.terminal.loadAddon(webgl);
       entry.webgl = webgl;
+      // Its cells are whole pixels wide, so another number of columns fits.
+      this.fitSoon(entry);
     } catch {
       entry.webgl = null;
     }

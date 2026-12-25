@@ -5,6 +5,15 @@ import { createFakeBridge, type FakeBridge } from "../test/fakeBridge";
 import type { TerminalFrame, TerminalRecord } from "./protocol";
 import { TerminalManager } from "./terminals";
 
+// jsdom has no WebGL.
+vi.mock("@xterm/addon-webgl", () => ({
+  WebglAddon: class {
+    activate() {}
+    dispose() {}
+    onContextLoss() {}
+  },
+}));
+
 const SESSION = "session-1";
 /** One full read from the daemon; a shorter one means the history is drained. */
 const FULL_READ = 64 * 1024;
@@ -199,4 +208,18 @@ it("resumes a view that is still live after its stream dropped", async () => {
   await manager.refreshStatus(SESSION);
   expect(bridge.terminalFrames).toHaveLength(2);
   expect(manager.get(SESSION)!.live).toBe(true);
+});
+
+it("fits again when WebGL takes over, because its cells have another width", async () => {
+  let idle = () => {};
+  vi.stubGlobal("requestIdleCallback", (task: () => void) => (idle = task));
+  const entry = pane(138, 28);
+  const container = document.body.appendChild(document.createElement("div"));
+  manager.mount(SESSION, container);
+  await vi.waitFor(() => expect(entry.fit.fit).toHaveBeenCalledTimes(1));
+  idle();
+  expect(entry.webgl).not.toBeNull();
+  await vi.waitFor(() => expect(entry.fit.fit).toHaveBeenCalledTimes(2));
+  container.remove();
+  vi.unstubAllGlobals();
 });
