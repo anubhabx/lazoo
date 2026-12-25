@@ -1432,7 +1432,8 @@ pub(crate) fn delegate_task_tx(
         });
     }
     let current_roster_revision = employee::roster_revision(transaction)?;
-    if input.roster_revision != current_roster_revision {
+    if !roster_configuration_unchanged(transaction, input.roster_revision, current_roster_revision)?
+    {
         return Err(StoreError::TaskRosterStale {
             current_revision: current_roster_revision,
         });
@@ -2265,6 +2266,40 @@ fn require_actor(
         });
     }
     Ok(())
+}
+
+/// Whether a cited roster revision still describes the roster's configuration. Session and
+/// probe changes advance the revision too, and alone must not refuse a delegation.
+fn roster_configuration_unchanged(
+    connection: &Connection,
+    cited: u64,
+    current: u64,
+) -> Result<bool, StoreError> {
+    if cited >= current {
+        return Ok(cited == current);
+    }
+    // Newest first and only back to the cited revision, so the read is bounded by what
+    // happened since the caller listed the roster.
+    let mut statement = connection.prepare(
+        "SELECT event_type, json_extract(payload_json, '$.rosterRevision')
+         FROM audit_events ORDER BY sequence DESC",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let Some(revision) = row.get::<_, Option<i64>>(1)? else {
+            continue;
+        };
+        if u64::try_from(revision).is_ok_and(|revision| revision <= cited) {
+            break;
+        }
+        if matches!(
+            row.get::<_, String>(0)?.as_str(),
+            "employee.created" | "employee.updated" | "employee.disabled"
+        ) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn require_route_ready_assignee(

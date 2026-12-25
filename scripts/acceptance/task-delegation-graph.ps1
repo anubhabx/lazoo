@@ -315,6 +315,8 @@ try {
         'employee', 'create', 'Ivo', '--provider', 'codex', '--role', 'Worker',
         '--authority-mode', 'self-decision', '--idempotency-key', "stale-worker-$script:runId"
     )
+    # Creating the next employee is a configuration change, so this revision goes stale.
+    $rosterBeforeConfigurationChange = [long](Invoke-Json @('roster', 'show')).revision
     $disabledWorker = Invoke-Json @(
         'employee', 'create', 'Nia', '--provider', 'codex', '--role', 'Worker', '--disabled',
         '--authority-mode', 'self-decision', '--idempotency-key', "disabled-worker-$script:runId"
@@ -507,7 +509,7 @@ try {
         'task', 'delegate', ([string]$rootGuards.id), '--actor-employee', $leadId,
         '--actor-session', $leadSessionId, '--assigned-employee', $workerId,
         '--objective', 'STALE_ROSTER', '--requested-authority', 'self-decision',
-        '--roster-revision', ([string]($rosterRevision - 1)),
+        '--roster-revision', ([string]$rosterBeforeConfigurationChange),
         '--idempotency-key', "stale-roster-$script:runId"
     ) | Out-Null
     Invoke-ExpectedFailure 13 'LZ-TASK-SELF-DELEGATION' @(

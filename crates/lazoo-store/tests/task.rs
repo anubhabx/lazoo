@@ -7,10 +7,10 @@ use lazoo_protocol::{
 use lazoo_store::{
     AcceptTaskInput, BeginSessionInput, BeginTurnSubmissionInput, CancelTaskInput,
     ClaimTaskDispatchInput, CreateConversationInput, CreateEmployeeInput, DeferTaskDispatchInput,
-    DelegateTaskInput, FailSessionInput, FailTaskDispatchInput, ListTasksInput,
-    MarkSessionReadyInput, MarkTaskDispatchWorkspaceReadyInput, ObserveTurnInput,
+    DelegateTaskInput, DisableEmployeeInput, FailSessionInput, FailTaskDispatchInput,
+    ListTasksInput, MarkSessionReadyInput, MarkTaskDispatchWorkspaceReadyInput, ObserveTurnInput,
     RecordTaskDispatchTurnInput, RecordTurnInput, ReportTaskInput, ResolveTaskInput,
-    SendMessageInput, StartTaskInput, Store, StoreError,
+    SendMessageInput, StartTaskInput, Store, StoreError, UpdateEmployeeInput,
 };
 use serde_json::json;
 use tempfile::tempdir;
@@ -929,6 +929,7 @@ fn delegation_rejects_stale_roster_and_unavailable_assignee_without_writes() {
     let temporary = tempdir().unwrap();
     let store = Store::open_path(temporary.path().join("lazoo.db")).unwrap();
     let lead = store.create_employee(&employee("Rhea")).unwrap().employee;
+    let before_configuration_change = store.roster_snapshot().unwrap().revision;
     let mut unavailable_input = employee_with("Mira", AuthorityMode::Ask, true, false);
     unavailable_input.provider = "opencode".to_owned();
     let unavailable = store.create_employee(&unavailable_input).unwrap().employee;
@@ -948,10 +949,22 @@ fn delegation_rejects_stale_roster_and_unavailable_assignee_without_writes() {
             actor,
             unavailable.id,
             None,
-            current - 1,
+            before_configuration_change,
         ))
         .unwrap_err();
     assert!(matches!(stale, StoreError::TaskRosterStale { .. }));
+
+    let future = store
+        .delegate_task(&delegate_input(
+            "future",
+            root.id,
+            actor,
+            unavailable.id,
+            None,
+            current + 1,
+        ))
+        .unwrap_err();
+    assert!(matches!(future, StoreError::TaskRosterStale { .. }));
 
     let unavailable_error = store
         .delegate_task(&delegate_input(
@@ -968,6 +981,70 @@ fn delegation_rejects_stale_roster_and_unavailable_assignee_without_writes() {
         StoreError::TaskAssigneeUnavailable { .. }
     ));
     assert!(store.get_task(root.id).unwrap().children.is_empty());
+}
+
+#[test]
+fn delegation_accepts_a_roster_revision_that_only_availability_moved() {
+    let temporary = tempdir().unwrap();
+    let store = Store::open_path(temporary.path().join("lazoo.db")).unwrap();
+    let lead = store.create_employee(&employee("Rhea")).unwrap().employee;
+    let worker = store.create_employee(&employee("Mira")).unwrap().employee;
+    let extra = store.create_employee(&employee("Noor")).unwrap().employee;
+    let conversation_id = create_conversation(&store, "conversation", lead.id);
+    let root = root_task(&store, "root", conversation_id, AuthorityMode::Ask);
+    let cited = store.roster_snapshot().unwrap().revision;
+    let actor = MessageEndpoint {
+        employee_id: lead.id,
+        session_id: Some(warm_session(&store, "lead", lead.id)),
+    };
+    assert!(store.roster_snapshot().unwrap().revision > cited);
+    let delegate = |key: &str, revision: u64| {
+        store.delegate_task(&delegate_input(
+            key, root.id, actor, worker.id, None, revision,
+        ))
+    };
+
+    delegate("availability-only", cited).unwrap();
+
+    store
+        .disable_employee(&DisableEmployeeInput {
+            request_id: "request-disable".to_owned(),
+            idempotency_key: "disable".to_owned(),
+            employee_id: extra.id,
+            expected_revision: extra.configuration_revision,
+        })
+        .unwrap();
+    assert!(matches!(
+        delegate("after-disable", cited).unwrap_err(),
+        StoreError::TaskRosterStale { .. }
+    ));
+
+    let cited = store.roster_snapshot().unwrap().revision;
+    store
+        .update_employee(&UpdateEmployeeInput {
+            request_id: "request-update".to_owned(),
+            idempotency_key: "update".to_owned(),
+            employee_id: worker.id,
+            expected_revision: worker.configuration_revision,
+            name: None,
+            provider: None,
+            role: Some("Reviewer".to_owned()),
+            instructions: None,
+            model: None,
+            reasoning_effort: None,
+            native_settings: None,
+            authority_mode: None,
+            checkout_policy: None,
+            activation_policy: None,
+            idle_timeout_seconds: None,
+            enabled: None,
+            provider_observation: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        delegate("after-update", cited).unwrap_err(),
+        StoreError::TaskRosterStale { .. }
+    ));
 }
 
 #[test]
