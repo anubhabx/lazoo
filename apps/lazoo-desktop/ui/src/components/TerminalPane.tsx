@@ -46,7 +46,6 @@ export function TerminalPane({
     terminals.getVersion,
   );
   const container = useRef<HTMLDivElement>(null);
-  const [autoOpened, setAutoOpened] = useState<string | null>(null);
   const entry = sessionId ? terminals.get(sessionId) : undefined;
 
   useEffect(() => {
@@ -78,11 +77,13 @@ export function TerminalPane({
     return () => observer.disconnect();
   }, [sessionId, terminals, visible]);
 
-  useEffect(() => {
+  // Before the observer's first fit, which needs the renderer that will draw.
+  useLayoutEffect(() => {
     if (!sessionId) return;
     void terminals.setFocused(sessionId, visible);
     if (visible) terminals.fit(sessionId);
-  }, [sessionId, visible, terminals, entry?.record?.id]);
+    return () => void terminals.setFocused(sessionId, false);
+  }, [sessionId, visible, terminals]);
 
   const status = entry?.status ?? null;
   const live = Boolean(entry?.record && entry.live);
@@ -97,16 +98,6 @@ export function TerminalPane({
     const timer = setTimeout(() => setShowRefused(false), 4000);
     return () => clearTimeout(timer);
   }, [refused]);
-
-  // Native first: open the view once per session whenever the daemon allows it.
-  useEffect(() => {
-    if (!sessionId || !entry || !status || !visible) return;
-    if (entry.record || entry.opening || status.viewOpening || status.opening)
-      return;
-    if (!status.viewable || autoOpened === sessionId) return;
-    setAutoOpened(sessionId);
-    void terminals.open(sessionId, "view", status.sessionRevision);
-  }, [sessionId, entry, status, visible, autoOpened, terminals]);
 
   const reopen = () =>
     sessionId &&

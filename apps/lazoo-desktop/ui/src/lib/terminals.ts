@@ -10,6 +10,7 @@ import type { Bridge, TerminalStreamHandle } from "./bridge";
 import { asFailure } from "./bridge";
 import { isTransient } from "./store";
 import type {
+  EmployeeSessionRecord,
   RpcFailure,
   SessionTerminalOpenResult,
   SessionTerminalStatusResult,
@@ -40,6 +41,10 @@ export interface TerminalEntry {
   /** History is still being drawn at the size it was painted, so the pane must not fit yet. */
   replaying: boolean;
   resizing: boolean;
+  /** The pane is on screen. */
+  focused: boolean;
+  /** Views opened by `sync` for this session, so one that keeps failing is left alone. */
+  autoOpens: number;
   inputRefused: boolean;
   error: RpcFailure | null;
   bytes: number;
@@ -50,6 +55,8 @@ const KEYS = "lazoo.terminal-keys";
 /** The daemon's largest read (TERMINAL_OUTPUT_MAX_BYTES); a shorter one drained the history. */
 const FULL_READ = 64 * 1024;
 const RESIZE_ATTEMPTS = 3;
+const AUTO_OPENS = 3;
+const CLOSED = "lazoo.closed-views";
 /** Both terminal weights. Without a real bold face the browser smears a fake one. */
 const TERMINAL_FONTS = ['400 13px "IBM Plex Mono"', '600 13px "IBM Plex Mono"'];
 
@@ -106,6 +113,10 @@ export class TerminalManager {
   private version = 0;
   private keys = readStorage<Record<string, string>>(KEYS, {});
   private warm: { terminal: Terminal; host: HTMLElement } | null = null;
+  /** Sessions the daemon runs now; each keeps its view mounted. */
+  private active = new Set<string>();
+  /** Views the user closed. They stay closed until the user opens them again. */
+  private closed = new Set(readStorage<string[]>(CLOSED, []));
 
   constructor(
     private readonly bridge: Bridge,
@@ -173,6 +184,8 @@ export class TerminalManager {
       generation: 0,
       replaying: false,
       resizing: false,
+      focused: false,
+      autoOpens: 0,
       inputRefused: false,
       error: null,
       bytes: 0,
@@ -199,11 +212,6 @@ export class TerminalManager {
     } else {
       container.replaceChildren();
       entry.terminal.open(container);
-      // The DOM renderer paints at once; WebGL attaches when the open settles,
-      // so creating its context never blocks the page transition.
-      whenIdle(() => {
-        if (this.entries.get(sessionId) === entry) this.loadWebgl(entry);
-      });
     }
     this.fitSoon(entry);
   }
@@ -244,8 +252,6 @@ export class TerminalManager {
       });
       entry.terminal.loadAddon(webgl);
       entry.webgl = webgl;
-      // Its cells are whole pixels wide, so another number of columns fits.
-      this.fitSoon(entry);
     } catch {
       entry.webgl = null;
     }
@@ -271,8 +277,11 @@ export class TerminalManager {
   }
 
   proposeDimensions(sessionId: string): { columns: number; rows: number } {
-    const entry = this.entries.get(sessionId);
-    const proposed = entry?.fit.proposeDimensions();
+    // A view opened behind the others gets the size of the pane on screen.
+    const shown = [...this.entries.values()].find(({ focused }) => focused);
+    const proposed =
+      this.entries.get(sessionId)?.fit.proposeDimensions() ??
+      shown?.fit.proposeDimensions();
     const columns = proposed?.cols && proposed.cols > 10 ? proposed.cols : 120;
     const rows = proposed?.rows && proposed.rows > 3 ? proposed.rows : 36;
     return { columns: Math.min(columns, 500), rows: Math.min(rows, 200) };
@@ -299,6 +308,10 @@ export class TerminalManager {
       // An open in flight adopts its own result.
       if (live && !entry.opening)
         await this.adopt(entry, live.record, live.kind);
+      else if (this.shouldOpen(entry, status)) {
+        entry.autoOpens += 1;
+        void this.start(sessionId, "view", status.sessionRevision);
+      }
       this.bump();
       return status;
     } catch (error) {
@@ -340,6 +353,7 @@ export class TerminalManager {
   /** Adopt a daemon-created terminal which is not an agent session, such as provider login. */
   async adoptRecord(key: string, record: TerminalRecord) {
     const entry = this.ensure(key);
+    void this.setFocused(key, true);
     await this.adopt(entry, record, "attach");
     this.bump();
   }
@@ -360,7 +374,61 @@ export class TerminalManager {
     writeStorage(KEYS, rest);
   }
 
-  async open(
+  /**
+   * Mount the view of every active session, whether or not a pane shows it, and drop the
+   * terminals of sessions that ended.
+   */
+  sync(sessions: EmployeeSessionRecord[]) {
+    this.active = new Set(
+      sessions.filter(({ state }) => state === "idle").map(({ id }) => id),
+    );
+    // An empty list may only mean that the sessions have not been read yet.
+    if (sessions.length) {
+      this.closed = new Set(
+        [...this.closed].filter((id) => this.active.has(id)),
+      );
+      writeStorage(CLOSED, [...this.closed]);
+    }
+    for (const { sessionId, live, opening, terminal } of [
+      ...this.entries.values(),
+    ]) {
+      // A pane on screen keeps its last picture, and a live attachment is the user's own.
+      const needed =
+        this.active.has(sessionId) ||
+        live ||
+        opening ||
+        terminal.element?.isConnected;
+      if (!needed) void this.release(sessionId);
+    }
+    for (const sessionId of this.active) {
+      if (!this.ensure(sessionId).live) void this.refreshStatus(sessionId);
+    }
+  }
+
+  private shouldOpen(
+    entry: TerminalEntry,
+    status: SessionTerminalStatusResult,
+  ): boolean {
+    return (
+      status.viewable &&
+      !status.viewOpening &&
+      !entry.live &&
+      !entry.opening &&
+      entry.autoOpens < AUTO_OPENS &&
+      this.active.has(entry.sessionId) &&
+      !this.closed.has(entry.sessionId)
+    );
+  }
+
+  /** The user asks for the view or attachment. */
+  async open(sessionId: string, kind: TerminalKind, expectedRevision: number) {
+    this.ensure(sessionId).autoOpens = 0;
+    this.closed.delete(sessionId);
+    writeStorage(CLOSED, [...this.closed]);
+    await this.start(sessionId, kind, expectedRevision);
+  }
+
+  private async start(
     sessionId: string,
     kind: TerminalKind,
     expectedRevision: number,
@@ -395,7 +463,7 @@ export class TerminalManager {
         this.forgetKey(operation);
         if (!retried) {
           entry.opening = false;
-          return this.open(sessionId, kind, expectedRevision, true);
+          return this.start(sessionId, kind, expectedRevision, true);
         }
       }
       await this.adopt(entry, result.terminal, kind);
@@ -427,6 +495,8 @@ export class TerminalManager {
         return;
       }
       entry.stream = stream;
+      // A stream starts at the visible pane's reading rate.
+      if (!entry.focused) await stream.focus(false).catch(() => undefined);
     } catch (error) {
       if (entry.generation !== generation) return;
       // Not live without a stream; the next status read tries again.
@@ -517,9 +587,20 @@ export class TerminalManager {
     }
   }
 
+  /**
+   * Only the pane on screen holds a WebGL context and reads at the fast rate. The context loads
+   * before the pane is fitted: its cells are whole pixels wide, so another number of columns fits.
+   */
   async setFocused(sessionId: string, focused: boolean) {
     const entry = this.entries.get(sessionId);
-    if (!entry?.stream) return;
+    if (!entry) return;
+    entry.focused = focused;
+    if (focused) this.loadWebgl(entry);
+    else {
+      entry.webgl?.dispose();
+      entry.webgl = null;
+    }
+    if (!entry.stream) return;
     try {
       await entry.stream.focus(focused);
     } catch {
@@ -607,6 +688,10 @@ export class TerminalManager {
     const entry = this.entries.get(sessionId);
     const record = entry?.record;
     if (!entry || !record) return;
+    if (this.active.has(sessionId)) {
+      this.closed.add(sessionId);
+      writeStorage(CLOSED, [...this.closed]);
+    }
     entry.generation += 1;
     entry.replaying = false;
     await this.stopStream(entry);
@@ -618,14 +703,10 @@ export class TerminalManager {
     entry.live = false;
     this.forgetKey(`session.terminal.${entry.kind ?? "view"}:${sessionId}`);
     this.bump();
-    if (!sessionId.startsWith("provider-login:"))
-      void this.refreshStatus(sessionId);
+    void this.refreshStatus(sessionId);
   }
 
-  /**
-   * Drop the xterm instance (tab or conversation gone) and close the daemon-side
-   * view or attachment it opened, so leaving a conversation frees its terminal slot.
-   */
+  /** Drop the xterm instance and close the daemon-side view or attachment it opened. */
   async release(sessionId: string) {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
@@ -647,26 +728,11 @@ export class TerminalManager {
     this.bump();
   }
 
-  async releaseAllExcept(keep: Set<string>) {
-    for (const sessionId of [...this.entries.keys()]) {
-      if (!keep.has(sessionId)) await this.release(sessionId);
-    }
-  }
-
   dispose() {
     for (const sessionId of [...this.entries.keys()])
       void this.release(sessionId);
     this.warm?.terminal.dispose();
     this.warm?.host.remove();
     this.warm = null;
-  }
-}
-
-/** Run once the main thread is idle (or after 500 ms at the latest). */
-export function whenIdle(task: () => void) {
-  if (typeof requestIdleCallback === "function") {
-    requestIdleCallback(() => task(), { timeout: 500 });
-  } else {
-    setTimeout(task, 0);
   }
 }

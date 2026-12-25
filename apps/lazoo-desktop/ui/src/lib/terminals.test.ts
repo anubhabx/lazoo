@@ -3,10 +3,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { createFakeBridge, type FakeBridge } from "../test/fakeBridge";
 import "../styles/app.css";
-import type { TerminalFrame, TerminalRecord } from "./protocol";
+import type {
+  EmployeeSessionRecord,
+  TerminalFrame,
+  TerminalRecord,
+} from "./protocol";
 import { TerminalManager } from "./terminals";
 
 // jsdom has no WebGL.
+
+// jsdom has no WebGL; a stand-in shows which terminals hold a context.
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
     activate() {}
@@ -211,18 +217,133 @@ it("resumes a view that is still live after its stream dropped", async () => {
   expect(manager.get(SESSION)!.live).toBe(true);
 });
 
-it("fits again when WebGL takes over, because its cells have another width", async () => {
-  let idle = () => {};
-  vi.stubGlobal("requestIdleCallback", (task: () => void) => (idle = task));
+it("fits only with WebGL in place, because its cells have another width", async () => {
   const entry = pane(138, 28);
+  const renderers: unknown[] = [];
+  vi.mocked(entry.fit.fit).mockImplementation(() => {
+    renderers.push(entry.webgl);
+  });
   const container = document.body.appendChild(document.createElement("div"));
   manager.mount(SESSION, container);
-  await vi.waitFor(() => expect(entry.fit.fit).toHaveBeenCalledTimes(1));
-  idle();
-  expect(entry.webgl).not.toBeNull();
-  await vi.waitFor(() => expect(entry.fit.fit).toHaveBeenCalledTimes(2));
+  void manager.setFocused(SESSION, true);
+  await vi.waitFor(() => expect(renderers).toHaveLength(1));
+  expect(renderers[0]).not.toBeNull();
   container.remove();
-  vi.unstubAllGlobals();
+});
+
+const session = (id: string, state: string) =>
+  ({ id, state }) as EmployeeSessionRecord;
+
+/** A daemon with one live view per opened session. */
+function daemonWithViews() {
+  const live = new Map<string, TerminalRecord>();
+  const idOf = (params: unknown) => (params as { id: string }).id;
+  bridge.on("session.terminal.status", (params: unknown) => ({
+    ...status(live.get(idOf(params)) ?? null),
+    sessionId: idOf(params),
+  }));
+  bridge.on("session.terminal.view", (params: unknown) => {
+    const terminal = record({ id: `view-of-${idOf(params)}` });
+    live.set(idOf(params), terminal);
+    return { sessionId: idOf(params), terminal };
+  });
+  bridge.on("terminal.stop", (params: unknown) => {
+    live.delete(idOf(params).replace("view-of-", ""));
+    return record({ live: false });
+  });
+}
+
+const opened = () =>
+  bridge
+    .callsTo("session.terminal.view")
+    .map((params) => (params as { id: string }).id);
+
+/** Long enough for every reply the fake daemon gives. */
+const settled = () => new Promise((done) => setTimeout(done, 20));
+
+it("opens the view of every active session before any pane shows it", async () => {
+  daemonWithViews();
+  manager.sync([
+    session("lead", "idle"),
+    session("worker", "idle"),
+    session("old", "suspended"),
+  ]);
+  await settled();
+  expect(opened()).toEqual(["lead", "worker"]);
+  expect(manager.get("worker")?.live).toBe(true);
+
+  manager.sync([session("lead", "idle"), session("worker", "idle")]);
+  await settled();
+  expect(opened()).toHaveLength(2);
+});
+
+it("leaves a view the user closed alone until the user opens it again", async () => {
+  daemonWithViews();
+  manager.sync([session(SESSION, "idle")]);
+  await settled();
+  await manager.close(SESSION);
+  manager.sync([session(SESSION, "idle")]);
+  await settled();
+  expect(opened()).toHaveLength(1);
+
+  const restarted = new TerminalManager(
+    bridge,
+    () => new Terminal({ allowProposedApi: true }),
+  );
+  restarted.sync([]);
+  restarted.sync([session(SESSION, "idle")]);
+  await settled();
+  expect(opened()).toHaveLength(1);
+
+  await restarted.open(SESSION, "view", 1);
+  expect(opened()).toHaveLength(2);
+  restarted.dispose();
+});
+
+it("gives up after three failed opens, and the user can still try", async () => {
+  bridge.on("session.terminal.status", () => status(null));
+  bridge.fail("session.terminal.view", { code: "LZ-X", message: "no" });
+  for (let round = 0; round < 3; round += 1) {
+    manager.sync([session(SESSION, "idle")]);
+    await settled();
+  }
+  expect(opened()).toHaveLength(3);
+  expect(manager.get(SESSION)?.error?.code).toBe("LZ-X");
+
+  daemonWithViews();
+  await manager.open(SESSION, "view", 1);
+  expect(manager.get(SESSION)?.live).toBe(true);
+});
+
+it("drops the terminal of an ended session once no pane shows it", async () => {
+  daemonWithViews();
+  manager.sync([session("shown", "idle"), session("hidden", "idle")]);
+  await settled();
+  const container = document.body.appendChild(document.createElement("div"));
+  manager.mount("shown", container);
+  for (const frame of bridge.terminalFrames)
+    frame({ kind: "closed", reason: "exited" });
+
+  manager.sync([session("shown", "suspended"), session("hidden", "suspended")]);
+  await settled();
+  expect(manager.get("shown")).toBeDefined();
+  expect(manager.get("hidden")).toBeUndefined();
+
+  container.remove();
+  manager.sync([session("shown", "suspended")]);
+  await settled();
+  expect(manager.get("shown")).toBeUndefined();
+});
+
+it("gives a WebGL context only to the pane on screen", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  manager.mount(SESSION, container);
+  expect(manager.get(SESSION)?.webgl).toBeNull();
+  await manager.setFocused(SESSION, true);
+  expect(manager.get(SESSION)?.webgl).not.toBeNull();
+  await manager.setFocused(SESSION, false);
+  expect(manager.get(SESSION)?.webgl).toBeNull();
+  container.remove();
 });
 
 it("keeps the space around a terminal on the terminal, where fitting subtracts it", () => {

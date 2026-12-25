@@ -131,6 +131,8 @@ const ALL_MODELS: Model[] = [
 const SEEN_KEY = "lazoo.seen";
 const EXPANDED_KEY = "lazoo.expanded-projects";
 const SIDEBAR_KEY = "lazoo.sidebar-collapsed";
+/** The conversation on screen, to open it again after a restart. */
+const OPEN_KEY = "lazoo.open-conversation";
 /** `offered` once the setup dialog has been shown; it opens by itself only once. */
 export const SETUP_KEY = "lazoo.setup";
 const PENDING_KEY = "lazoo.pending-keys";
@@ -272,6 +274,11 @@ export class Store {
 
   async init() {
     this.disposed = false;
+    const open = readStorage<{ id: Uuid; tab: Uuid | "lead" } | null>(
+      OPEN_KEY,
+      null,
+    );
+    if (open) this.openConversation(open.id, open.tab);
     await Promise.all([
       this.refresh("status"),
       this.refresh("projects"),
@@ -281,6 +288,7 @@ export class Store {
       this.refresh("trust"),
       this.refresh("employees"),
       this.refresh("providers"),
+      this.refresh("sessions"),
     ]);
     this.offerSetup();
     this.startStatusPolling();
@@ -589,18 +597,57 @@ export class Store {
       this.historyIndex = this.history.length - 1;
     }
     this.set({ route, paletteOpen: false, composerError: null });
+    this.rememberOpen();
     if (route.kind === "conversation") {
       if (previous.kind !== "conversation" || previous.id !== route.id) {
         this.set({ conversation: null, conversationError: null });
       }
-      void this.refresh("conversation");
-      void this.refresh("sessions");
+      void Promise.all([
+        this.refresh("conversation"),
+        this.refresh("sessions"),
+        this.state.employees ?? this.refresh("employees"),
+      ]).then(() => this.wakeLead(route.id));
       this.markSeen(route.id);
     } else if (route.kind === "inbox") {
       void this.refresh("inbox");
     } else if (route.kind === "launcher") {
       void this.refresh("launcher");
     }
+  }
+
+  private rememberOpen() {
+    const { route } = this.state;
+    writeStorage(
+      OPEN_KEY,
+      route.kind === "conversation" ? { id: route.id, tab: route.tab } : null,
+    );
+  }
+
+  /** A suspended lead is started again, so its terminal is there without a click. */
+  private async wakeLead(conversationId: Uuid) {
+    const { conversation, sessions, employees } = this.state;
+    if (conversation?.conversation.id !== conversationId) return;
+    const lead = employees?.find(
+      ({ id }) => id === conversation.lead.employeeId,
+    );
+    const latest = sessions
+      .filter(({ employeeId }) => employeeId === lead?.id)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    // Another configuration would start an empty session instead of continuing this one.
+    if (
+      !lead?.enabled ||
+      latest?.state !== "suspended" ||
+      latest.employeeConfigurationRevision !== lead.configurationRevision
+    )
+      return;
+    await this.mutate(
+      "session.warm",
+      {
+        employeeId: lead.id,
+        expectedEmployeeRevision: lead.configurationRevision,
+      },
+      `session.warm:${latest.id}`,
+    );
   }
 
   canGoBack() {
@@ -631,6 +678,7 @@ export class Store {
     const route = this.state.route;
     if (route.kind !== "conversation") return;
     this.set({ route: { ...route, tab } });
+    this.rememberOpen();
   }
 
   selectSpace(spaceId: Uuid | null) {

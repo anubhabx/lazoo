@@ -150,7 +150,7 @@ function TerminalHost({ terminal }: { terminal: TerminalRecord }) {
     terminals.mount(key, host.current);
     void terminals.adoptRecord(key, terminal);
     return () => {
-      void terminals.close(key);
+      void terminals.release(key);
     };
   }, [key, terminal, terminals]);
   return (

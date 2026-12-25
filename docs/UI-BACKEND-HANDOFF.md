@@ -350,7 +350,9 @@ For an eligible active session, send `session.terminal.view` with `id`,
 `expectedRevision`, `columns`, `rows`, and `idempotencyKey` (CLI: `session view`).
 Retain the key and exact payload to reconcile a lost reply. A changed payload for
 that key is refused; opening a new view after closing the old one needs a new key.
-The current contract allows one view per session and eight total live terminals.
+The current contract allows one view per session. At most eight live terminals may own a
+process (attachments, sign-ins and the Codex and OpenCode viewers); a borrowed Claude Code
+or Antigravity view starts none and does not count.
 Terminal keys and view metadata are bounded and expire with daemon restart.
 
 Send prompts and approval decisions through Lazoo's controls. Codex uses its own

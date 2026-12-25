@@ -99,6 +99,66 @@ describe("Store", () => {
     store.dispose();
   });
 
+  test("opening a conversation wakes its lead when the lead's last session is suspended", async () => {
+    const session = (id: string, state: string, updatedAt: string) => ({
+      id,
+      employeeId: LEAD_ID,
+      employeeConfigurationRevision: 2,
+      state,
+      updatedAt,
+    });
+    const older = session("s1", "suspended", "2026-12-26T01:00:00Z");
+    for (const [latest, warmed] of [
+      ["suspended", 1],
+      ["idle", 0],
+      ["failed", 0],
+    ] as const) {
+      const bridge = scripted();
+      bridge.on("session.list", [
+        older,
+        session("s2", latest, "2026-12-26T02:00:00Z"),
+      ]);
+      bridge.on("employee.list", [
+        { id: LEAD_ID, configurationRevision: 2, enabled: true },
+      ]);
+      bridge.on("session.warm", {});
+      const store = new Store(bridge, { statusPollMs: 0 });
+      await store.init();
+      store.openConversation(CONVERSATION_ID);
+      await new Promise((done) => setTimeout(done, 20));
+      expect(bridge.callsTo("session.warm")).toHaveLength(warmed);
+      if (warmed)
+        expect(bridge.callsTo("session.warm")[0]).toMatchObject({
+          employeeId: LEAD_ID,
+          expectedEmployeeRevision: 2,
+        });
+      store.dispose();
+    }
+  });
+
+  test("the conversation that was open is open again after a restart", async () => {
+    const before = new Store(scripted(), { statusPollMs: 0 });
+    before.openConversation(CONVERSATION_ID);
+    before.dispose();
+
+    const bridge = scripted();
+    const after = new Store(bridge, { statusPollMs: 0 });
+    await after.init();
+    expect(after.getSnapshot().route).toEqual({
+      kind: "conversation",
+      id: CONVERSATION_ID,
+      tab: "lead",
+    });
+    expect(bridge.callsTo("workspace.conversation")).toHaveLength(1);
+
+    after.navigate({ kind: "launcher" });
+    after.dispose();
+    const last = new Store(scripted(), { statusPollMs: 0 });
+    await last.init();
+    expect(last.getSnapshot().route).toEqual({ kind: "launcher" });
+    last.dispose();
+  });
+
   test("an event re-reads its models once per 250 ms and advances the cursor", async () => {
     vi.useFakeTimers();
     const bridge = scripted();
