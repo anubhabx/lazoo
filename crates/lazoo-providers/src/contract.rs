@@ -276,6 +276,9 @@ pub struct SessionRequest {
     /// Credentials and profile selection supplied only by the trusted caller. Never on the wire.
     #[serde(skip)]
     pub launch_environment: lazoo_runtime::LaunchEnvironment,
+    /// Flags the user added for this harness, validated by the trusted caller. Never on the wire.
+    #[serde(skip)]
+    pub extra_args: Vec<String>,
     pub cwd: PathBuf,
     pub session_id: Option<String>,
     pub model: Option<String>,
@@ -302,6 +305,7 @@ impl SessionRequest {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             launch_environment: lazoo_runtime::LaunchEnvironment::default(),
+            extra_args: Vec::new(),
             cwd: cwd.into(),
             session_id: None,
             model: None,

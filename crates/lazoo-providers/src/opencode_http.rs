@@ -116,6 +116,15 @@ impl Drop for ActiveTurnGuard<'_> {
     }
 }
 
+fn serve_args(port: u16, extra: &[String]) -> Vec<OsString> {
+    ["serve", "--pure", "--hostname", "127.0.0.1", "--port"]
+        .into_iter()
+        .map(OsString::from)
+        .chain([OsString::from(port.to_string())])
+        .chain(extra.iter().map(OsString::from))
+        .collect()
+}
+
 impl OpenCodeHttpSession {
     pub(crate) async fn start(
         executable: &Path,
@@ -139,14 +148,8 @@ impl OpenCodeHttpSession {
         let bridge = SessionMcpBridge::open(ProviderKind::OpenCode, request.tools.clone()).await?;
         let config = mcp_config(&bridge, request)?;
         let command = apply_launch_environment_without_private_provider_marker(
-            JobCommand::new(executable, &request.cwd).args([
-                OsString::from("serve"),
-                OsString::from("--pure"),
-                OsString::from("--hostname"),
-                OsString::from("127.0.0.1"),
-                OsString::from("--port"),
-                OsString::from(server.port().to_string()),
-            ]),
+            JobCommand::new(executable, &request.cwd)
+                .args(serve_args(server.port(), &request.extra_args)),
             &request.launch_environment,
         )
         .env(PERMISSION_ENV, GOVERNED_PERMISSION)
@@ -1280,6 +1283,23 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn launch_flags_follow_the_serve_arguments() {
+        assert_eq!(
+            serve_args(4096, &["--print-logs".to_owned()]),
+            [
+                "serve",
+                "--pure",
+                "--hostname",
+                "127.0.0.1",
+                "--port",
+                "4096",
+                "--print-logs"
+            ]
+            .map(OsString::from)
+        );
+    }
 
     #[tokio::test]
     async fn private_api_backend_is_allowlisted_without_replacing_the_authenticated_mcp_bridge() {

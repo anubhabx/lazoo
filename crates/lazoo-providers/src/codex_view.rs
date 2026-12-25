@@ -59,6 +59,7 @@ pub(crate) struct CodexNativeViewConfig {
     pub executable: PathBuf,
     pub cwd: PathBuf,
     pub launch_environment: lazoo_runtime::LaunchEnvironment,
+    pub extra_args: Vec<String>,
 }
 #[derive(Debug)]
 struct LeaseState {
@@ -79,6 +80,7 @@ struct CodexViewBackend {
     executable: PathBuf,
     cwd: PathBuf,
     launch_environment: lazoo_runtime::LaunchEnvironment,
+    extra_args: Vec<String>,
 }
 impl CodexViewBackend {
     /// Binds a fresh loopback endpoint. Two `UUIDv4` values provide at least 244 bits of entropy.
@@ -115,13 +117,16 @@ impl CodexViewBackend {
             executable: config.executable,
             cwd: config.cwd,
             launch_environment: config.launch_environment,
+            extra_args: config.extra_args,
         }))
     }
     /// Returns a genuine native Codex resume command with its token only in `env`.
     #[must_use]
     fn descriptor(&self) -> NativeViewLaunchDescriptor {
         let remote_url = format!("ws://{}", self.address);
-        let mut command = CommandSpec::new(&self.executable, &self.cwd)
+        let mut command = CommandSpec::new(&self.executable, &self.cwd);
+        command.args.extend(self.extra_args.iter().map(Into::into));
+        command = command
             .arg("resume")
             .arg(&self.session_id)
             .arg("--remote")
@@ -204,6 +209,7 @@ impl crate::CodexSession {
             executable,
             cwd,
             launch_environment,
+            extra_args: self.request.extra_args.clone(),
         })
         .await
     }

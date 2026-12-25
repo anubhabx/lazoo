@@ -129,6 +129,17 @@ fn copilot_acp_launch_honors_selection_and_does_not_auto_approve() {
     );
 }
 
+#[test]
+fn copilot_launch_ends_with_the_users_flags() {
+    let mut request = SessionRequest::new(r"C:\repo").with_model("gpt-5.4");
+    request.extra_args = vec!["--log-level".to_owned(), "debug".to_owned()];
+    let command = CopilotAdapter::command(Path::new(r"C:\Tools\copilot.exe"), &request);
+    assert_eq!(
+        command.args[command.args.len() - 2..],
+        ["--log-level", "debug"].map(OsString::from)
+    );
+}
+
 #[tokio::test]
 async fn copilot_acp_fixture_governs_permission_and_resumes_without_a_model_probe() {
     let workspace = tempdir().unwrap();
