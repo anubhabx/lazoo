@@ -2149,7 +2149,7 @@ fn raw_frame_archive_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
         "wireFramesWithoutEvents = 'NOT_COVERED'",
         "nonCompletedTurns = 'NOT_COVERED'",
     ] {
@@ -4147,7 +4147,7 @@ async fn status_reports_protocol_store_and_boot_identity() {
     let result = response.result.unwrap();
 
     assert_eq!(result["protocolVersion"], 1);
-    assert_eq!(result["schemaVersion"], 24);
+    assert_eq!(result["schemaVersion"], 25);
     assert_eq!(result["journalMode"], "wal");
     assert!(
         result["bootId"]
@@ -5453,7 +5453,7 @@ fn session_terminal_attach_acceptance_contract_is_real_binary_and_backend_only()
         "uiChangesAbsent",
         "real-binaries-disposable-data-root-no-provider",
         "schemaTwenty",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
         "session-terminal-attach-manifest.json",
     ] {
         assert!(
@@ -5722,7 +5722,7 @@ fn employee_roster_acceptance_contract_is_backend_only() {
         "roster', 'refresh",
         "LZ-EMPLOYEE-STALE",
         "restartDurability",
-        "schemaVersion 24",
+        "schemaVersion 25",
         "providerSmokeAbsent",
     ] {
         assert!(
@@ -5760,7 +5760,7 @@ fn native_session_acceptance_contract_covers_containment_and_owner_loss() {
         "completeTreeTerminated",
         "nativeHostPid",
         "providerSmokeAbsent",
-        "schemaVersion 24",
+        "schemaVersion 25",
     ] {
         assert!(
             script.contains(required),
@@ -5790,7 +5790,7 @@ fn collaboration_bus_acceptance_contract_is_backend_only() {
         "deadLetterEvidence",
         "restartDurability",
         "auditOutboxEvidence",
-        "schemaVersion 24",
+        "schemaVersion 25",
         "providerSmokeAbsent",
         "desktopCapabilityExpansionAbsent",
     ] {
@@ -5929,7 +5929,7 @@ fn task_graph_acceptance_executes_backend_only_contract() {
     )
     .unwrap();
     assert_eq!(manifest["status"], "PASS");
-    assert_eq!(manifest["schemaVersion"], 24);
+    assert_eq!(manifest["schemaVersion"], 25);
     assert_eq!(manifest["mode"], "deterministic-fixture");
     assert_eq!(manifest["gates"]["buildProfile"], "debug");
     assert_eq!(manifest["gates"]["releaseBuild"], "SKIPPED_BY_CALLER");
@@ -7124,7 +7124,7 @@ fn collaboration_tools_acceptance_contract_is_deterministic_and_backend_only() {
         "worker_turn_reports_failure_through_task_report_before_native_completion",
         "collaboration-tools-manifest.json",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -7661,7 +7661,7 @@ async fn restart_owner_loss_and_emergency_spool_fold_into_startup_incidents_once
         .await
         .result
         .unwrap();
-    assert_eq!(status["schemaVersion"], 24);
+    assert_eq!(status["schemaVersion"], 25);
     assert_eq!(status["emergencyIncidentCount"], 1);
 }
 
@@ -7764,7 +7764,7 @@ fn minimum_incidents_acceptance_contract_is_deterministic_and_backend_only() {
         "incident_errors_use_exit_code_fifteen",
         "minimum-incidents-manifest.json",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -8416,7 +8416,7 @@ fn result_delivery_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -8923,7 +8923,7 @@ fn peer_messaging_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -9046,7 +9046,7 @@ fn coalesced_notices_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -9285,7 +9285,7 @@ fn activation_policy_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -10473,7 +10473,7 @@ fn idle_suspension_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -10760,7 +10760,7 @@ fn lead_remediation_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -10802,7 +10802,7 @@ fn incident_thresholds_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -11011,7 +11011,7 @@ fn user_notifications_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -11105,7 +11105,7 @@ fn message_arrival_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -11327,7 +11327,7 @@ fn message_priority_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -11516,7 +11516,7 @@ fn configurable_thresholds_acceptance_contract_is_deterministic_and_backend_only
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -12045,7 +12045,7 @@ fn desktop_inbox_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -12230,7 +12230,7 @@ fn resource_accounting_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -12267,7 +12267,7 @@ fn resource_budget_acceptance_contract_measures_lazoo_itself_without_a_provider(
         "$idleCpuCeiling = 0.01",
         "$routingCpuCeiling = 0.05",
         "$idleMemoryCeilingBytes = 350MB",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
         "real-binaries-no-provider",
     ] {
         assert!(
@@ -12439,7 +12439,7 @@ fn conversation_rename_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -12552,7 +12552,7 @@ fn provider_config_acceptance_contract_is_read_only_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -13537,7 +13537,7 @@ fn core_scenario_acceptance_contract_maps_every_step_to_evidence() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -13900,7 +13900,7 @@ fn workspace_read_models_acceptance_contract_is_deterministic_and_backend_only()
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -14222,7 +14222,7 @@ fn workspace_conversation_acceptance_contract_is_deterministic_and_backend_only(
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -14386,7 +14386,7 @@ fn workspace_actions_acceptance_contract_is_deterministic_and_backend_only() {
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -14524,7 +14524,7 @@ fn provider_migration_preview_acceptance_contract_is_deterministic_and_backend_o
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -15026,7 +15026,7 @@ fn claude_governed_parity_acceptance_contract_is_deterministic_and_backend_only(
         "externalModelUseAbsent",
         "uiChangesAbsent",
         "deterministic-fake-transport",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
     ] {
         assert!(
             script.contains(required),
@@ -15976,7 +15976,7 @@ fn opencode_governed_delivery_acceptance_contract_is_deterministic_and_backend_o
         "uiChangesAbsent",
         "deterministic-fake-transport",
         "schemaTwenty",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
         "CURRENT_20_NATIVE_WORKSPACE_TRUST",
         "GOVERNED_FOUR_PROVIDERS",
         "current provider-parity contract",
@@ -16044,7 +16044,7 @@ fn opencode_full_autonomy_acceptance_contract_is_deterministic_and_backend_only(
         "uiChangesAbsent",
         "deterministic-fake-transport",
         "schemaTwenty",
-        "schemaVersion = 24",
+        "schemaVersion = 25",
         "CURRENT_20_NATIVE_WORKSPACE_TRUST",
         "GOVERNED_FOUR_PROVIDERS",
         "current provider-parity contract",

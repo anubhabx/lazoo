@@ -59,7 +59,7 @@ try {
     $manifest = [ordered]@{
         manifestVersion = 1
         status = $status
-        schemaVersion = 24
+        schemaVersion = 25
         mode = 'deterministic-temporary-homes'
         startedAt = $startedAt.ToString('o')
         durationMs = [long]$timer.ElapsedMilliseconds
@@ -83,7 +83,7 @@ try {
             [ordered]@{ path = $_; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash }
         }
         environment = [ordered]@{ CARGO_BUILD_JOBS = '2'; CARGO_INCREMENTAL = '0'; CARGO_PROFILE_DEV_DEBUG = '0'; CARGO_PROFILE_TEST_DEBUG = '0'; RUST_TEST_THREADS = '2' }
-        assertions = @('temporary-home-only', 'revision-fence', 'unmanaged-preservation', 'copy-drift-refusal', 'link-lifecycle', 'update-staging-tamper', 'native-profile-expansion', 'pending-intent-block', 'fake-native-plugin-preview-apply', 'partial-plugin-outcomes', 'cli-request-mapping', 'provider-extension-units', 'skill-adoption', 'adoption-rollback-exact', 'schema-24')
+        assertions = @('temporary-home-only', 'revision-fence', 'unmanaged-preservation', 'copy-drift-refusal', 'link-lifecycle', 'update-staging-tamper', 'native-profile-expansion', 'pending-intent-block', 'fake-native-plugin-preview-apply', 'partial-plugin-outcomes', 'cli-request-mapping', 'provider-extension-units', 'skill-adoption', 'adoption-rollback-exact', 'schema-25')
         boundaries = [ordered]@{ realNativeHarness = 'NOT_RUN'; userHomes = 'UNTOUCHED'; network = 'NOT_USED' }
     }
     $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding utf8
