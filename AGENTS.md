@@ -5,7 +5,7 @@ These rules apply to every agent that changes this repository, whichever harness
 ## 1. Workflow
 
 1. **Issue first.** Every piece of work starts as a GitHub issue that says what is wrong or missing and how we will know it is done.
-2. **Then a branch**, cut from `main` or from the branch it stacks on: `feat/`, `fix/`, `chore/`, `docs/` or `test/` plus a short description.
+2. **Then a branch**, cut from `main` or from the branch it stacks on: `feat/`, `fix/`, `chore/`, `docs/` or `test/` plus a short description. Branch names must mention the issue number, e.g. `feat/1234-add-foo`.
 3. **Then a pull request** that closes the issue and follows the template.
    - Aim for at most about 1000 changed lines, additions and deletions together. Going slightly over is fine when a split would leave a broken step.
    - Generated files (`apps/lazoo-desktop/ui/dist`, lockfiles) do not count, but say so in the PR.

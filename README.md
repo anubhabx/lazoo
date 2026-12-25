@@ -119,7 +119,7 @@ These limits come from the project brief and still hold:
 ## Contributing
 
 - Start from an issue. The full rules, for people and for coding agents, are in [AGENTS.md](AGENTS.md).
-- Name branches `feat/`, `fix/`, `chore/`, `docs/` or `test/` followed by a short description.
+- Name branches `feat/`, `fix/`, `chore/`, `docs/` or `test/` followed by the issue number and a short description, for example `fix/61-terminal-size`.
 - Write conventional commit subjects, for example `fix: stop a stale session from blocking restart`.
 - Run `pwsh -File scripts/gate.ps1` before opening a PR. It runs the full local gate: format, clippy, tests, the release build and the acceptance scripts. CI is only a cheap backstop (format, UI check and clippy).
 - Run heavy builds one at a time. Parallel cargo builds can exhaust memory and disk on a small machine.
