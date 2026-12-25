@@ -623,7 +623,12 @@ impl NativeInteractiveSession {
             if !output.bytes.is_empty() {
                 last_output = Instant::now();
             }
-            let state = screen.consume(self.provider, &self.request.cwd, &output)?;
+            let state = match screen.consume(self.provider, &self.request.cwd, &output) {
+                // The harness repaints over the answered dialog row by row, so a half-replaced
+                // dialog no longer says anything about the workspace.
+                Err(_) if trust_sent => startup::StartupState::Unknown,
+                state => state?,
+            };
             if !trust_sent
                 && matches!(
                     state,
