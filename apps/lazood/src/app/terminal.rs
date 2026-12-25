@@ -27,6 +27,9 @@ use super::App;
 mod native_view;
 
 const MAX_TERMINALS: usize = 8;
+/// Said both for a harness that has no terminal view and for one whose process has gone.
+const VIEW_UNAVAILABLE: &str =
+    "this session has no terminal view; its work is listed under Activity";
 const MAX_COMMAND_KEYS: usize = 1024;
 
 #[derive(Default)]
@@ -265,7 +268,7 @@ impl App {
                 )),
                 Some(live) if !live.native_view_available() => Some((
                     "LZ-SESSION-VIEW-UNSUPPORTED".to_owned(),
-                    "the provider does not support a native read-only view".to_owned(),
+                    VIEW_UNAVAILABLE.to_owned(),
                 )),
                 Some(_) => None,
             }
