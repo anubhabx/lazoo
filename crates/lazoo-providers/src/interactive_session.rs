@@ -33,6 +33,7 @@ use crate::mcp_bridge::SessionMcpBridge;
 use crate::{
     AdapterFuture, CommandSpec, PermissionKind, PermissionRequest, ProviderError, ProviderEvent,
     ProviderKind, ProviderSession, SessionRequest, TurnEventObserver, TurnRequest,
+    contract::push_reply_tail,
     native_hook_server::{NativeHookEvent, NativeHookServer, QueuedHook, native_decision},
 };
 
@@ -126,6 +127,19 @@ impl AntigravityBinding {
             ));
         }
         Ok(())
+    }
+}
+
+/// Collects the turn's reply from `events` and hands it to a completion among them.
+fn collect_reply(reply: &mut String, events: &mut [ProviderEvent]) {
+    for event in events {
+        match event {
+            ProviderEvent::TextDelta { text, .. } => push_reply_tail(reply, text),
+            ProviderEvent::TurnCompleted { output, .. } => {
+                *output = (!reply.is_empty()).then(|| reply.clone());
+            }
+            _ => {}
+        }
     }
 }
 
@@ -511,6 +525,7 @@ impl NativeInteractiveSession {
         let mut saw_stop = false;
         let mut prompt_accepted = false;
         let mut final_text = false;
+        let mut reply = String::new();
         loop {
             if self.cancelled.load(Ordering::Acquire) {
                 events.push(ProviderEvent::Cancelled {
@@ -552,6 +567,7 @@ impl NativeInteractiveSession {
                         .saturating_sub(started.elapsed()),
                 )
                 .await?;
+                collect_reply(&mut reply, &mut events[event_start..]);
                 if let Some(observer) = observer {
                     for event in &events[event_start..] {
                         observer.observe(event)?;
@@ -573,6 +589,8 @@ impl NativeInteractiveSession {
                         output: None,
                         raw: None,
                     });
+                    let completion = events.len() - 1;
+                    collect_reply(&mut reply, &mut events[completion..]);
                     if let Some(observer) = observer {
                         observer.observe(events.last().expect("completion event inserted"))?;
                     }
@@ -1449,9 +1467,10 @@ fn prepare_generated_config(
             fs::write(&settings, serde_json::to_vec(&hooks_json)?)?;
             fs::write(
                 &mcp,
-                serde_json::to_vec(
-                    &json!({"mcpServers":{"lazoo":{"type":"http","url":bridge.endpoint(),"headers":{"Authorization":bridge.authorization()}}}}),
-                )?,
+                serde_json::to_vec(&claude_mcp_config(
+                    bridge.endpoint(),
+                    &bridge.authorization(),
+                ))?,
             )?;
             Ok(vec![settings, mcp])
         }
@@ -1497,6 +1516,17 @@ fn prepare_generated_config(
         _ => unreachable!(),
     }
 }
+/// `alwaysLoad` keeps the Lazoo tools out of tool search, so an employee sees what they do
+/// rather than only their names.
+fn claude_mcp_config(url: &str, authorization: &str) -> Value {
+    json!({"mcpServers":{"lazoo":{
+        "type": "http",
+        "url": url,
+        "headers": {"Authorization": authorization},
+        "alwaysLoad": true
+    }}})
+}
+
 fn antigravity_hook_command(helper: &Path, event: &str) -> Result<String, ProviderError> {
     let system_root = std::env::var("SystemRoot")
         .map_err(|_| ProviderError::Protocol("SystemRoot is unavailable".to_owned()))?;
@@ -1847,6 +1877,47 @@ mod tests {
     };
     use crate::PermissionKind;
     use serde_json::json;
+
+    #[test]
+    fn claude_loads_the_lazoo_tools_without_a_search_step() {
+        let config = super::claude_mcp_config("http://127.0.0.1:1/mcp", "Bearer x");
+        assert_eq!(config["mcpServers"]["lazoo"]["alwaysLoad"], true);
+    }
+
+    #[test]
+    fn a_native_completion_carries_the_tail_of_the_reply() {
+        let delta = |text: String| crate::ProviderEvent::TextDelta {
+            provider: crate::ProviderKind::ClaudeCode,
+            session_id: "native".to_owned(),
+            turn_id: None,
+            text,
+            raw: None,
+        };
+        let mut reply = String::new();
+        super::collect_reply(&mut reply, &mut [delta("\u{20ac}".repeat(10_000))]);
+        assert!(reply.len() <= 16 * 1024, "the buffer stays bounded");
+        let mut events = [
+            delta("the conclusion".to_owned()),
+            crate::ProviderEvent::TurnCompleted {
+                provider: crate::ProviderKind::ClaudeCode,
+                session_id: "native".to_owned(),
+                turn_id: None,
+                status: "completed".to_owned(),
+                output: None,
+                raw: None,
+            },
+        ];
+        super::collect_reply(&mut reply, &mut events);
+        let crate::ProviderEvent::TurnCompleted {
+            output: Some(output),
+            ..
+        } = &events[1]
+        else {
+            panic!("no output: {:?}", events[1]);
+        };
+        assert!(output.ends_with("the conclusion"));
+        assert!((16 * 1024 - 2..=16 * 1024).contains(&output.len()));
+    }
 
     #[test]
     fn claude_sessions_drop_an_inherited_parent_session_marker() {
