@@ -1359,8 +1359,10 @@ mod tests {
         canonical
             .write_input(b"echo retained-native-output\r\n")
             .unwrap();
-        for _ in 0..20 {
-            if !canonical.read_output(0, 4096).unwrap().bytes.is_empty() {
+        // The console's own setup sequences arrive before the echoed text.
+        for _ in 0..100 {
+            let printed = canonical.read_output(0, 4096).unwrap().bytes;
+            if String::from_utf8_lossy(&printed).contains("retained-native-output") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
