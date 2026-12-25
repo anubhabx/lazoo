@@ -30,7 +30,7 @@ function terminalsStub() {
     getVersion: () => 0,
     mount: vi.fn(),
     adoptRecord: vi.fn(async () => undefined),
-    close: vi.fn(async () => undefined),
+    release: vi.fn(async () => undefined),
   };
 }
 
@@ -919,7 +919,7 @@ describe("Add account", () => {
         revision: 7,
       }),
     );
-    await waitFor(() => expect(terminals.close).toHaveBeenCalled());
+    await waitFor(() => expect(terminals.release).toHaveBeenCalled());
     // The poll has stopped.
     const settled = draftPolls().length;
     await act(async () => {
@@ -1053,7 +1053,7 @@ describe("Add account", () => {
         screen.queryByRole("dialog", { name: "Add an account" }),
       ).not.toBeInTheDocument(),
     );
-    expect(terminals.close).toHaveBeenCalled();
+    expect(terminals.release).toHaveBeenCalled();
   });
 
   test("an API key is checked with one request and confirms how many models it opens", async () => {

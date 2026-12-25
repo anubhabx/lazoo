@@ -58,6 +58,17 @@ function MainApp({ store, bridge }: { store: Store; bridge: Bridge }) {
     return () => workflows.dispose();
   }, [workflows]);
 
+  // Views belong to sessions, not to the page that shows them.
+  useEffect(() => {
+    let synced = store.getSnapshot().sessions;
+    return store.subscribe(() => {
+      const { sessions } = store.getSnapshot();
+      if (sessions === synced) return;
+      synced = sessions;
+      terminals.sync(sessions);
+    });
+  }, [store, terminals]);
+
   useEffect(() => {
     installDitherFields();
     void store.init();

@@ -344,6 +344,9 @@ describe("conversation", () => {
 
   test("a viewable session opens the native view once with measured dimensions", async () => {
     const bridge = scripted();
+    bridge.on("session.list", [
+      { id: terminalStatus().sessionId, employeeId: "lead", state: "idle" },
+    ]);
     bridge.on("session.terminal.status", terminalStatus());
     bridge.on("session.terminal.view", () => ({
       sessionId: terminalStatus().sessionId,

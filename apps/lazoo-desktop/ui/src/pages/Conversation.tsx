@@ -133,23 +133,12 @@ export function useAgentTabs(): Tab[] {
 
 export function ConversationPage() {
   const store = useStore();
-  const terminals = useTerminals();
   const state = useAppState();
   const route = state.route;
   const conversation = state.conversation;
   const routeTab = route.kind === "conversation" ? route.tab : "lead";
   const tabs = useAgentTabs();
   const active = tabs.find((tab) => tab.key === routeTab) ?? tabs[0] ?? null;
-
-  // Terminals for tabs that left, or for another conversation, are released.
-  useEffect(() => {
-    const keep = new Set(
-      tabs
-        .map((tab) => tab.sessionId)
-        .filter((id): id is string => Boolean(id)),
-    );
-    void terminals.releaseAllExcept(keep);
-  }, [tabs, terminals]);
 
   if (!conversation) {
     return (
