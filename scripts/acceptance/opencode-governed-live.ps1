@@ -409,7 +409,7 @@ try {
 
     $daemon = Start-Daemon
     $status = Wait-Status
-    Assert-Equal $status.schemaVersion 23 'schema 23'
+    Assert-Equal $status.schemaVersion 24 'schema 24'
 
     # Verification: the probe cannot see model readiness (the free model needs no login), so one
     # live smoke turn verifies the provider first. It counts as a live turn.
@@ -565,7 +565,7 @@ try {
         outcome = $script:outcome
         failure = if ($failureMessage -eq '') { $null } else { $failureMessage }
         mode = 'live-native-install'
-        schemaVersion = 23
+        schemaVersion = 24
         startedAt = $startedAt.ToString('o')
         completedAt = [DateTime]::UtcNow.ToString('o')
         durationMs = $stopwatch.ElapsedMilliseconds

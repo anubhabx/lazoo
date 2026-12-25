@@ -1,3 +1,17 @@
+import type { AuthorityMode } from "./protocol";
+
+/** Every authority mode, narrowest first. */
+export const AUTHORITY_MODES: AuthorityMode[] = [
+  "ask",
+  "self-decision",
+  "full-autonomy",
+  "full-access",
+];
+
+/** Shown next to the choice wherever full access is picked. */
+export const FULL_ACCESS_HELP =
+  "Runs commands and changes any file on this computer without asking, with no sandbox.";
+
 export function newKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
@@ -132,6 +146,8 @@ export function authorityLabel(mode: string | null | undefined): string {
       return "Self-decision";
     case "full-autonomy":
       return "Full autonomy";
+    case "full-access":
+      return "Full access";
     default:
       return mode ?? "";
   }

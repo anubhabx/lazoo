@@ -106,6 +106,11 @@ fn employee_policy_enums_round_trip_as_kebab_case() {
         r#""full-autonomy""#
     );
     assert_eq!(
+        serde_json::to_string(&AuthorityMode::FullAccess).unwrap(),
+        r#""full-access""#
+    );
+    assert_eq!(AuthorityMode::default(), AuthorityMode::Ask);
+    assert_eq!(
         serde_json::to_string(&EmployeeCheckoutPolicy::ReadOnly).unwrap(),
         r#""read-only""#
     );

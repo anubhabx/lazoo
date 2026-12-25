@@ -32,7 +32,13 @@ import type {
   WorkerCard,
   WorkerState,
 } from "../lib/protocol";
-import { authorityLabel, providerLabel, shortId, words } from "../lib/util";
+import {
+  FULL_ACCESS_HELP,
+  authorityLabel,
+  providerLabel,
+  shortId,
+  words,
+} from "../lib/util";
 
 export function lifecycleTone(lifecycle: LeadLifecycle): string {
   switch (lifecycle) {
@@ -545,6 +551,9 @@ export function Composer() {
           {busy ? null : <ArrowUp size={14} aria-hidden="true" />}
         </Button>
       </div>
+      {authority === "full-access" ? (
+        <p className="field__hint">{FULL_ACCESS_HELP}</p>
+      ) : null}
       {state.composerError ? (
         <p className="composer__error" role="alert">
           <span className="mono">{state.composerError.code}</span>{" "}

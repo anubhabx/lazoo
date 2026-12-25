@@ -19,6 +19,8 @@ pub enum AuthorityMode {
     Ask,
     SelfDecision,
     FullAutonomy,
+    /// No approvals and no provider sandbox: commands and edits reach the whole computer.
+    FullAccess,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

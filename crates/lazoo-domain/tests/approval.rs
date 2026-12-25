@@ -39,6 +39,16 @@ fn full_autonomy_proceeds_without_a_user_decision() {
 }
 
 #[test]
+fn full_access_proceeds_without_a_user_decision() {
+    for scope_expansion in [false, true] {
+        assert_eq!(
+            approval_policy(AuthorityMode::FullAccess, scope_expansion),
+            ApprovalPolicyOutcome::AutoApprove
+        );
+    }
+}
+
+#[test]
 fn fingerprint_is_stable_and_binds_kind_action_and_scope() {
     let base = approval_fingerprint(ApprovalKind::CommandExecution, "cargo test", false);
     assert_eq!(base.len(), 64);

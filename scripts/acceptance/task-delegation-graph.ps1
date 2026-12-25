@@ -299,7 +299,7 @@ try {
 
     $daemon = Start-Daemon
     $status = Wait-Status
-    Assert-Equal $status.schemaVersion 23 'schema 23'
+    Assert-Equal $status.schemaVersion 24 'schema 24'
     Assert-Equal $status.journalMode 'wal' 'SQLite journal mode'
     $gates.schema8 = 'PASS'
 
@@ -707,7 +707,7 @@ try {
         }
     })
     $manifest = [ordered]@{
-        schemaVersion = 23
+        schemaVersion = 24
         acceptance = 'task-delegation-graph'
         mode = 'deterministic-fixture'
         status = $manifestStatus

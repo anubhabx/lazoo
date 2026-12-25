@@ -215,7 +215,7 @@ try {
 
     $daemon = Start-Daemon
     $status = Wait-Status
-    Assert-Equal ([int]$status.schemaVersion) 23 'schema 23'
+    Assert-Equal ([int]$status.schemaVersion) 24 'schema 24'
     $evidence.schemaTwenty = $true
 
     $employee = Invoke-Json @(
@@ -351,7 +351,7 @@ try {
     }
     $manifest = [ordered]@{
         status = $manifestStatus
-        schemaVersion = 23
+        schemaVersion = 24
         mode = 'real-binaries-disposable-data-root-no-provider'
         startedAt = $startedAt.ToString('o')
         durationMs = [long]$stopwatch.ElapsedMilliseconds

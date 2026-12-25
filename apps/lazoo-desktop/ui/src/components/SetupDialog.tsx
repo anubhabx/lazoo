@@ -12,7 +12,12 @@ import {
 } from "../lib/presets";
 import type { AuthorityMode } from "../lib/protocol";
 import { useProviderDescription } from "../lib/useProviderDescription";
-import { authorityLabel, providerLabel } from "../lib/util";
+import {
+  AUTHORITY_MODES,
+  FULL_ACCESS_HELP,
+  authorityLabel,
+  providerLabel,
+} from "../lib/util";
 import { EffortPicker, ModelPicker, effortsFor } from "./ModelPicker";
 import {
   Avatar,
@@ -459,7 +464,13 @@ function DraftEditor({
           onChange={(reasoningEffort) => onChange({ reasoningEffort })}
         />
       </Field>
-      <Field label="Authority ceiling" htmlFor={`${id}-authority`}>
+      <Field
+        label="Authority ceiling"
+        htmlFor={`${id}-authority`}
+        hint={
+          draft.authorityMode === "full-access" ? FULL_ACCESS_HELP : undefined
+        }
+      >
         <select
           id={`${id}-authority`}
           className="select select--sm"
@@ -468,13 +479,11 @@ function DraftEditor({
             onChange({ authorityMode: event.target.value as AuthorityMode })
           }
         >
-          {(["ask", "self-decision", "full-autonomy"] as AuthorityMode[]).map(
-            (mode) => (
-              <option key={mode} value={mode}>
-                {authorityLabel(mode)}
-              </option>
-            ),
-          )}
+          {AUTHORITY_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {authorityLabel(mode)}
+            </option>
+          ))}
         </select>
       </Field>
       <Field label="Workspace" htmlFor={`${id}-checkout`}>

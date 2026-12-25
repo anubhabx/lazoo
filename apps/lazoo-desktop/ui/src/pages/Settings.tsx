@@ -32,6 +32,8 @@ import { SkillsPage } from "./Skills";
 import { VoicePage } from "./VoiceSettings";
 import type { SettingsSection } from "../lib/store";
 import {
+  AUTHORITY_MODES,
+  FULL_ACCESS_HELP,
   authorityLabel,
   formatBytes,
   formatDuration,
@@ -451,7 +453,15 @@ function EmployeeDialog({
               onChange={(reasoningEffort) => patch({ reasoningEffort })}
             />
           </Field>
-          <Field label="Authority ceiling" htmlFor="emp-authority">
+          <Field
+            label="Authority ceiling"
+            htmlFor="emp-authority"
+            hint={
+              form.authorityMode === "full-access"
+                ? FULL_ACCESS_HELP
+                : undefined
+            }
+          >
             <select
               id="emp-authority"
               className="select"
@@ -460,9 +470,11 @@ function EmployeeDialog({
                 patch({ authorityMode: event.target.value as AuthorityMode })
               }
             >
-              <option value="ask">Ask</option>
-              <option value="self-decision">Self-decision</option>
-              <option value="full-autonomy">Full autonomy</option>
+              {AUTHORITY_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {authorityLabel(mode)}
+                </option>
+              ))}
             </select>
           </Field>
           <Field label="Checkout policy" htmlFor="emp-checkout">

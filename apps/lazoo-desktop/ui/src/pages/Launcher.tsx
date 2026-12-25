@@ -19,6 +19,7 @@ import {
 import { useAppState, useStore } from "../lib/context";
 import type { AuthorityMode, LeadCandidate } from "../lib/protocol";
 import {
+  FULL_ACCESS_HELP,
   authorityLabel,
   providerLabel,
   relativeTime,
@@ -228,7 +229,9 @@ export function LauncherPage() {
                   ? "Commands, file changes and delegation wait for you."
                   : authority === "self-decision"
                     ? "In-scope work proceeds; scope expansions wait for you."
-                    : "The lead and its workers proceed without approvals."}
+                    : authority === "full-access"
+                      ? FULL_ACCESS_HELP
+                      : "The lead and its workers proceed without approvals."}
                 {!selected.collaborationToolsAvailable
                   ? " This lead cannot delegate."
                   : ""}

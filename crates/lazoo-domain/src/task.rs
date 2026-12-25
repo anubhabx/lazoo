@@ -129,6 +129,7 @@ const fn authority_rank(value: AuthorityMode) -> u8 {
         AuthorityMode::Ask => 0,
         AuthorityMode::SelfDecision => 1,
         AuthorityMode::FullAutonomy => 2,
+        AuthorityMode::FullAccess => 3,
     }
 }
 
@@ -136,7 +137,8 @@ const fn authority_from_rank(value: u8) -> AuthorityMode {
     match value {
         0 => AuthorityMode::Ask,
         1 => AuthorityMode::SelfDecision,
-        _ => AuthorityMode::FullAutonomy,
+        2 => AuthorityMode::FullAutonomy,
+        _ => AuthorityMode::FullAccess,
     }
 }
 

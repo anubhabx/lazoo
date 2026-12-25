@@ -77,7 +77,7 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
                     "rosterRevision": {"type": "integer", "minimum": 0},
                     "requestedAuthority": {
                         "type": "string",
-                        "enum": ["ask", "self-decision", "full-autonomy"]
+                        "enum": ["ask", "self-decision", "full-autonomy", "full-access"]
                     },
                     "references": references_schema()
                 },
@@ -171,7 +171,7 @@ pub(super) fn collaboration_tools() -> Vec<ToolSpec> {
                     "rosterRevision": {"type": "integer", "minimum": 0},
                     "requestedAuthority": {
                         "type": "string",
-                        "enum": ["ask", "self-decision", "full-autonomy"]
+                        "enum": ["ask", "self-decision", "full-autonomy", "full-access"]
                     },
                     "note": {"type": "string"}
                 },

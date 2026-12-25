@@ -110,6 +110,31 @@ describe("parseDocument", () => {
   });
 });
 
+describe("agent authority", () => {
+  it("keeps every mode, and a graph saved before full access existed still loads", () => {
+    const modes = ["ask", "self-decision", "full-autonomy", "full-access"];
+    const doc = parseDocument({
+      version: 1,
+      workflows: [
+        {
+          id: "w1",
+          name: "Modes",
+          nodes: modes.map((authority) => ({
+            id: authority,
+            kind: "agent.prompt",
+            config: { authority },
+          })),
+        },
+      ],
+    });
+    expect(
+      doc.workflows[0]!.nodes.map(
+        (n) => (n.config as { authority: string }).authority,
+      ),
+    ).toEqual(modes);
+  });
+});
+
 describe("NODE_CATALOG", () => {
   it("has an entry and a fresh default config for every kind", () => {
     for (const kind of NODE_KINDS) {
