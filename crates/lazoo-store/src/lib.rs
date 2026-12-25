@@ -9,6 +9,7 @@ mod employee;
 mod extensions;
 mod inbox;
 mod incident;
+mod launch;
 mod memory;
 mod memory_worker;
 mod message;
@@ -366,6 +367,11 @@ pub enum StoreError {
     },
     #[error("native trust policy for {provider} changed; current revision is {current_revision}")]
     NativeTrustPolicyStale {
+        provider: String,
+        current_revision: u64,
+    },
+    #[error("{provider} launch flags changed; current revision is {current_revision}")]
+    LaunchFlagsStale {
         provider: String,
         current_revision: u64,
     },

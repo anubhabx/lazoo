@@ -223,7 +223,7 @@ try {
     $daemon = Start-Daemon
     $status = Wait-Status
     Assert-Equal $status.protocolVersion 1 'protocol version'
-    Assert-Equal $status.schemaVersion 24 'schemaVersion 24'
+    Assert-Equal $status.schemaVersion 25 'schemaVersion 25'
     Assert-Equal $status.journalMode 'wal' 'SQLite journal mode'
     $gates.schemaVersion = 'PASS'
 
@@ -363,7 +363,7 @@ try {
         completedAt = [DateTime]::UtcNow.ToString('o')
         durationMs = $stopwatch.ElapsedMilliseconds
         protocolVersion = 1
-        schemaVersion = 24
+        schemaVersion = 25
         provider = $Provider
         isolatedDataRoot = $script:dataRoot
         temporaryDataRetained = $false

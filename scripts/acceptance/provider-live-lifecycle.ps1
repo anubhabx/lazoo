@@ -410,7 +410,7 @@ try {
 
     $daemon = Start-Daemon
     $status = Wait-Status
-    Assert-Equal $status.schemaVersion 24 'schema 24'
+    Assert-Equal $status.schemaVersion 25 'schema 25'
 
     # Authentication: a read-only probe, no model prompt. A known-missing login ends the run here.
     $probe = Invoke-Json @('provider', 'probe', $Provider)
@@ -677,7 +677,7 @@ try {
         outcome = $script:outcome
         failure = if ($failureMessage -eq '') { $null } else { $failureMessage }
         mode = 'live-native-subscription'
-        schemaVersion = 24
+        schemaVersion = 25
         startedAt = $startedAt.ToString('o')
         completedAt = [DateTime]::UtcNow.ToString('o')
         durationMs = $stopwatch.ElapsedMilliseconds

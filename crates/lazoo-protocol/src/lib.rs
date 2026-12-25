@@ -3,6 +3,7 @@ mod approval;
 mod conversation;
 mod inbox;
 mod incident;
+mod launch;
 mod memory;
 mod message;
 mod native_trust;
@@ -39,6 +40,7 @@ pub use incident::{
     IncidentUserNotification, ResetIncidentThresholdParams, ResolveIncidentParams,
     SetIncidentThresholdParams,
 };
+pub use launch::*;
 pub use memory::{
     MEMORY_CONTRACT_V1, MemoryCleanupPreview, MemoryContextPack, MemoryPolicy, MemoryQueueState,
     MemoryRecord, MemoryRecordType, MemorySearchParams, MemorySourceArchive, MemorySummaryJob,
