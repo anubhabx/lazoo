@@ -2,6 +2,16 @@
 
 These rules apply to every agent that changes this repository, whichever harness it runs in. The owner's direct instructions come first, then this file, then any plugin or skill.
 
+Rules for each kind of work are in `.claude/rules/`. They apply to every harness; the folder has that name because Claude Code loads it by itself. **If your harness does not, read the matching files before you edit.**
+
+| Read | Before you work on |
+| --- | --- |
+| [general.md](.claude/rules/general.md) | Anything: small changes, no duplication, anti-patterns |
+| [ui.md](.claude/rules/ui.md) | The desktop UI: folders, state, components, styles |
+| [rust.md](.claude/rules/rust.md) | Rust, the store, migrations, the RPC API |
+| [providers.md](.claude/rules/providers.md) | Harness adapters and native terminal views |
+| [tests.md](.claude/rules/tests.md) | Tests and acceptance scripts |
+
 ## 1. Workflow
 
 1. **Issue first.** Every piece of work starts as a GitHub issue that says what is wrong or missing and how we will know it is done.
@@ -74,6 +84,7 @@ migrations/             NNNN_snake_name.sql, forward only
 tests/fixtures/         helper executables used by tests
 scripts/                gate, installer build, acceptance/*.ps1
 design-system/          tokens, brand, written spec
+.claude/rules/          rules for each kind of work, see the top of this file
 docs/                   brief, status, specs, plans, verification records
 ```
 
