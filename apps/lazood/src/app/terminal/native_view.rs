@@ -12,8 +12,8 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{
-    App, MAX_COMMAND_KEYS, ViewBinding, ViewKey, ViewReservation, attach_failed, record,
-    release_exited,
+    App, MAX_COMMAND_KEYS, VIEW_UNAVAILABLE, ViewBinding, ViewKey, ViewReservation, attach_failed,
+    record, release_exited,
 };
 
 impl App {
@@ -76,7 +76,7 @@ impl App {
                 .await;
                 return Err(super::super::session_failure(
                     "LZ-SESSION-VIEW-UNSUPPORTED",
-                    "the provider does not support a native read-only view",
+                    VIEW_UNAVAILABLE,
                     session.id,
                 ));
             }

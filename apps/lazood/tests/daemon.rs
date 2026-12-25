@@ -4950,6 +4950,7 @@ async fn session_terminal_view_refuses_stale_and_unsupported_sessions_without_op
         .error
         .unwrap();
     assert_eq!(unsupported.code, "LZ-SESSION-VIEW-UNSUPPORTED");
+    assert!(unsupported.message.contains("Activity"));
     assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
 }
 

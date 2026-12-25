@@ -17,7 +17,9 @@ use std::{
 
 use crate::{
     CommandSpec, NativeViewLaunchDescriptor, NativeViewLease, ProviderError,
-    codex_broker::CodexBrokerReadHandle, native_view::NativeViewBackend,
+    codex_broker::CodexBrokerReadHandle,
+    codex_frame::MAX_VIEW_RESPONSE_BYTES,
+    native_view::{NativeViewBackend, Refusals},
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -38,7 +40,10 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 
 const TOKEN_ENV: &str = "LAZOO_NATIVE_VIEW_TOKEN";
+/// What the viewer may send.
 const MAX_FRAME_BYTES: usize = 256 * 1024;
+/// What the bridge may send: the same as what the app-server may answer a viewer read with.
+const MAX_REPLY_BYTES: usize = MAX_VIEW_RESPONSE_BYTES;
 const MAX_PAGE_SIZE: u64 = 100;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -300,7 +305,8 @@ async fn serve_connection(
     let config = WebSocketConfig::default()
         .read_buffer_size(8 * 1024)
         .write_buffer_size(8 * 1024)
-        .max_write_buffer_size(MAX_FRAME_BYTES * 4)
+        // Tungstenite refuses a frame that does not fit beside what is already buffered.
+        .max_write_buffer_size(MAX_REPLY_BYTES * 2)
         .max_message_size(Some(MAX_FRAME_BYTES))
         .max_frame_size(Some(MAX_FRAME_BYTES));
     let websocket = tokio::time::timeout(
@@ -361,6 +367,7 @@ async fn serve_websocket(
         return Ok(());
     }
     let mut bootstrap_ready = false;
+    let mut refusals = Refusals::default();
     let mut buffered_notifications = VecDeque::with_capacity(MAX_BUFFERED_NOTIFICATIONS);
     loop {
         tokio::select! {
@@ -369,12 +376,12 @@ async fn serve_websocket(
             incoming = reader.next() => { let Some(incoming) = incoming else { return Ok(()); }; match incoming.map_err(|error| ProviderError::Protocol(format!("native view read failed: {error}")))? {
                 Message::Text(text) => {
                     if text.len() > MAX_FRAME_BYTES { return Err(ProviderError::Protocol("native view frame exceeded limit".to_owned())); }
-                    if let Some(reply) = handle_view_request(&text, server).await? {
+                    if let Some(reply) = handle_view_request(&text, server, &mut refusals).await? {
                         send_text(&mut writer, reply.payload, closed.clone()).await?;
                         if reply.completes_bootstrap {
                             bootstrap_ready = true;
                             while let Some(notification) = buffered_notifications.pop_front() {
-                                send_text(&mut writer, serde_json::to_string(&notification)?, closed.clone()).await?;
+                                send_notification(&mut writer, &notification, closed.clone()).await?;
                             }
                         }
                     }
@@ -385,7 +392,7 @@ async fn serve_websocket(
             notification = notifications.next(READ_TIMEOUT, "native view notification") => match notification {
                 Ok(notification) if notification_is_scoped(&notification, server.broker.session_id()) => {
                     if bootstrap_ready {
-                        send_text(&mut writer, serde_json::to_string(&notification)?, closed.clone()).await?;
+                        send_notification(&mut writer, &notification, closed.clone()).await?;
                     } else if buffered_notifications.len() == MAX_BUFFERED_NOTIFICATIONS {
                         return Err(ProviderError::Protocol("native view bootstrap notification buffer requires resync".to_owned()));
                     } else {
@@ -406,12 +413,41 @@ async fn send_text<S>(
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    if text.len() > MAX_FRAME_BYTES {
-        return Err(ProviderError::Protocol(
-            "native view reply exceeded limit".to_owned(),
-        ));
-    }
     send_message(writer, Message::Text(text.into()), closed).await
+}
+async fn send_notification<S>(
+    writer: &mut S,
+    notification: &Value,
+    closed: watch::Receiver<bool>,
+) -> Result<(), ProviderError>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    match notification_payload(notification)? {
+        Some(text) => send_text(writer, text, closed).await,
+        None => Ok(()),
+    }
+}
+/// An oversized notification is skipped: nothing waits for it, and history can be read again.
+fn notification_payload(notification: &Value) -> Result<Option<String>, ProviderError> {
+    let payload = serde_json::to_string(notification)?;
+    if payload.len() <= MAX_REPLY_BYTES {
+        return Ok(Some(payload));
+    }
+    let method = notification.get("method").and_then(Value::as_str);
+    tracing::warn!(
+        method = method.map(|method| method.chars().take(96).collect::<String>()),
+        "skipped a Codex viewer notification over the reply limit"
+    );
+    Ok(None)
+}
+/// An oversized reply becomes an error for its own request, and the connection stays.
+fn bounded_reply(id: &Value, method: &str, payload: String) -> String {
+    if payload.len() <= MAX_REPLY_BYTES {
+        return payload;
+    }
+    tracing::warn!(method, "refused a Codex viewer reply over the reply limit");
+    error_reply(id, "native viewer reply exceeded the size limit")
 }
 async fn send_message<S>(
     writer: &mut S,
@@ -445,6 +481,7 @@ struct ViewReply {
 async fn handle_view_request(
     raw: &str,
     server: &ViewServer,
+    refusals: &mut Refusals,
 ) -> Result<Option<ViewReply>, ProviderError> {
     let frame: Value = serde_json::from_str(raw)
         .map_err(|_| ProviderError::Protocol("native view sent invalid JSON".to_owned()))?;
@@ -463,14 +500,26 @@ async fn handle_view_request(
             json!({"id": id, "result": result}),
             method == "thread/resume",
         ),
-        Err(error) => (
-            json!({"id": id, "error": {"code": -32001, "message": client_error(&error)}}),
-            false,
-        ),
+        Err(error) => {
+            // The method name only: params and upstream errors can quote the conversation.
+            if let Some(method) = refusals.first(method) {
+                tracing::warn!(
+                    method,
+                    reason = client_error(&error),
+                    "refused a Codex viewer request"
+                );
+            }
+            (
+                json!({"id": id, "error": {"code": -32001, "message": client_error(&error)}}),
+                false,
+            )
+        }
     };
+    let payload = serde_json::to_string(&reply)?;
+    let fits = payload.len() <= MAX_REPLY_BYTES;
     Ok(Some(ViewReply {
-        payload: serde_json::to_string(&reply)?,
-        completes_bootstrap,
+        payload: bounded_reply(&id, method, payload),
+        completes_bootstrap: completes_bootstrap && fits,
     }))
 }
 async fn route_read(
@@ -507,7 +556,7 @@ async fn route_read(
         }
         "hooks/list" | "skills/list" => {
             ensure_cwds(&params, &server.cwd)?;
-            server
+            let mut result = server
                 .broker
                 .request(
                     method,
@@ -515,7 +564,11 @@ async fn route_read(
                     READ_TIMEOUT,
                     "native scoped read",
                 )
-                .await
+                .await?;
+            if method == "hooks/list" {
+                keep_reviewed_hooks(&mut result);
+            }
+            Ok(result)
         }
         "model/list" => {
             server
@@ -602,6 +655,23 @@ async fn single_thread_list(server: &ViewServer) -> Result<Value, ProviderError>
     })?;
     force_no_direct_input_on_thread(&mut thread)?;
     Ok(json!({"data": [thread], "nextCursor": null}))
+}
+/// A hook that needs review opens a blocking prompt the read-only viewer cannot answer. Only the
+/// viewer's copy of the list is narrowed; trust state is never written.
+fn keep_reviewed_hooks(result: &mut Value) {
+    let Some(entries) = result.get_mut("data").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for entry in entries {
+        if let Some(hooks) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
+            hooks.retain(|hook| {
+                matches!(
+                    hook.get("trustStatus").and_then(Value::as_str),
+                    Some("trusted" | "managed")
+                )
+            });
+        }
+    }
 }
 fn ensure_thread(params: &Value, session_id: &str) -> Result<(), ProviderError> {
     match params.get("threadId").and_then(Value::as_str) {
@@ -692,8 +762,33 @@ fn client_error(error: &ProviderError) -> &'static str {
 }
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PAGE_SIZE, bounded_page, ensure_cwds, ensure_thread, notification_is_scoped};
-    use serde_json::json;
+    use super::{
+        MAX_PAGE_SIZE, MAX_REPLY_BYTES, bounded_page, bounded_reply, ensure_cwds, ensure_thread,
+        notification_is_scoped, notification_payload,
+    };
+    use serde_json::{Value, json};
+    #[test]
+    fn an_oversized_reply_errors_its_request_and_an_oversized_notification_is_skipped() {
+        let long = "x".repeat(MAX_REPLY_BYTES + 1);
+        let reply: Value =
+            serde_json::from_str(&bounded_reply(&json!(7), "thread/read", long.clone())).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert!(reply["error"]["message"].is_string(), "{reply}");
+        assert_eq!(
+            bounded_reply(&json!(8), "thread/read", "short".to_owned()),
+            "short"
+        );
+        assert!(
+            notification_payload(&json!({"method":"item/updated","params":long}))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            notification_payload(&json!({"method":"item/updated"}))
+                .unwrap()
+                .is_some()
+        );
+    }
     #[test]
     fn rejects_wrong_thread_before_any_upstream_read() {
         assert!(ensure_thread(&json!({"threadId":"other"}), "bound").is_err());

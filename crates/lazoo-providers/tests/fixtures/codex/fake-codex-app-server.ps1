@@ -10,6 +10,12 @@ function Write-Message([hashtable] $Message) {
     [Console]::Out.Flush()
 }
 
+# A history reply of about $Length bytes, written directly because ConvertTo-Json is slow at MiB sizes.
+function Write-History([string] $Id, [int] $Length) {
+    [Console]::Out.WriteLine('{"id":"' + $Id + '","result":{"data":[{"text":"' + ('x' * $Length) + '"}],"nextCursor":null}}')
+    [Console]::Out.Flush()
+}
+
 while ($null -ne ($line = [Console]::In.ReadLine())) {
     if ([string]::IsNullOrWhiteSpace($line)) {
         continue
@@ -37,7 +43,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         }
         'thread/turns/list' {
             if (Test-Path -LiteralPath 'oversized-view-history') {
-                Write-Message @{ id = $message.id; result = @{ data = @(@{ text = ('x' * (600 * 1024)) }); nextCursor = $null } }
+                Write-History $message.id (9 * 1024 * 1024)
+                continue
+            }
+            if (Test-Path -LiteralPath 'view-history-bytes') {
+                Write-History $message.id ([int](Get-Content -LiteralPath 'view-history-bytes' -Raw))
                 continue
             }
             if (Test-Path -LiteralPath 'flood-view-history') {
@@ -69,6 +79,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         'hooks/list' {
             if ($message.params.PSObject.Properties.Name -contains 'limit') {
                 Write-Message @{ id = $message.id; error = @{ code = -32602; message = 'hooks/list rejects pagination fields' } }
+            } elseif (Test-Path -LiteralPath 'view-hooks') {
+                $hooks = @(
+                    @{ key = 'trusted-hook'; trustStatus = 'trusted' }
+                    @{ key = 'untrusted-hook'; trustStatus = 'untrusted' }
+                    @{ key = 'managed-hook'; trustStatus = 'managed' }
+                    @{ key = 'modified-hook'; trustStatus = 'modified' }
+                    @{ key = 'unknown-hook'; trustStatus = 'someday' }
+                    @{ key = 'unmarked-hook' }
+                )
+                Write-Message @{ id = $message.id; result = @{ data = @(@{ cwd = (Get-Location).Path; hooks = $hooks; errors = @(); warnings = @('kept') }) } }
             } else {
                 Write-Message @{ id = $message.id; result = @{ data = @(); nextCursor = $null } }
             }
@@ -140,7 +160,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             if ($prompt -like '*VIEW_DURING_TURN*') {
                 Set-Content -LiteralPath 'fake-codex-wait-view' -Value 'ready'
                 $viewRead = [Console]::In.ReadLine() | ConvertFrom-Json
-                Write-Message @{ id = $viewRead.id; result = @{ data = @(@{ text = ('x' * (600 * 1024)) }); nextCursor = $null } }
+                Write-History $viewRead.id (9 * 1024 * 1024)
             }
             if ($prompt -like '*REQUEST_APPROVAL*') {
                 Write-Message @{
