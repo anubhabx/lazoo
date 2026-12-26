@@ -1365,17 +1365,16 @@ kbd,
 }
 
 .facts--keys {
-  grid-template-columns: 200px auto;
+  grid-template-columns: minmax(0, min(40%, 200px)) minmax(0, 1fr);
   align-items: center;
 }
 
 .harness-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--lz-space-02);
   margin: 0;
   border-bottom: 1px solid var(--lz-color-border-subtle);
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 
 .harness-tab {

@@ -1,0 +1,3 @@
+kind: Fixed
+body: Wide tables stay within Harnesses and Memory settings. Errors on later rows remain visible even when the first row has none. [#71](https://github.com/anubhabx/lazoo/issues/71)
+time: 2026-12-26T02:06:55.9318325+05:30

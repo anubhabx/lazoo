@@ -20,3 +20,11 @@ Claude Code profile returned its plugin in 294 ms. The Codex read returned
 Retry appeared together. After the fixture recovered, Retry showed the plugin.
 
 [Selected plugin profile](desktop-2026-12-26/plugin-profile.png)
+
+## Settings width (#71)
+
+At widths of 860, 1180 and 1440 pixels, Harnesses, Memory, Plugins and Skills
+showed no horizontal overflow in the measured pages, cards, tabs and table
+wrappers. Additional browser fixtures covered long roster and memory values.
+
+[Narrow Memory panel](desktop-2026-12-26/narrow-memory.png)
