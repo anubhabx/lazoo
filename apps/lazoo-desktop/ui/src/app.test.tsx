@@ -205,6 +205,27 @@ describe("shell", () => {
     expect(screen.getByText(help)).toBeInTheDocument();
   });
 
+  test("only keeps the current page and distinguishes pointer from shortcut navigation", async () => {
+    const user = userEvent.setup();
+    const { container } = mount(scripted());
+    const shell = container.querySelector(".shell")!;
+    const workspace = await screen.findByRole("main", { name: "Workspace" });
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    expect(shell).toHaveAttribute("data-input", "pointer");
+    expect(
+      within(workspace).getByRole("heading", { name: "General" }),
+    ).toBeInTheDocument();
+    expect(workspace.childElementCount).toBe(1);
+    await user.keyboard("{Control>}n{/Control}");
+    expect(shell).toHaveAttribute("data-input", "keyboard");
+    expect(
+      within(workspace).queryByRole("heading", { name: "General" }),
+    ).not.toBeInTheDocument();
+    expect(workspace.childElementCount).toBe(1);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(shell).toHaveAttribute("data-input", "pointer");
+  });
+
   test("a blocked lead cannot start and the first blocking reason is shown", async () => {
     const bridge = scripted();
     bridge.on(

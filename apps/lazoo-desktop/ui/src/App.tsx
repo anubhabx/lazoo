@@ -1,5 +1,5 @@
 import { AnimatePresence, MotionConfig } from "motion/react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { CommandPalette } from "./components/CommandPalette";
 import { DetailsPanel } from "./components/DetailsPanel";
@@ -108,6 +108,23 @@ function Shell() {
   const store = useStore();
   const state = useAppState();
   const route = state.route;
+  const shell = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // Capture before shortcuts and controls navigate. Changing modality alone
+    // must never replay an entrance or rerender a live terminal.
+    const root = shell.current!;
+    function markInput(event: Event) {
+      const mode = event.type === "pointerdown" ? "pointer" : "keyboard";
+      if (root.dataset.input !== mode) root.dataset.input = mode;
+    }
+    window.addEventListener("keydown", markInput, true);
+    window.addEventListener("pointerdown", markInput, true);
+    return () => {
+      window.removeEventListener("keydown", markInput, true);
+      window.removeEventListener("pointerdown", markInput, true);
+    };
+  }, []);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -172,6 +189,7 @@ function Shell() {
 
   return (
     <div
+      ref={shell}
       className="shell"
       data-sidebar={state.sidebarCollapsed ? "collapsed" : "open"}
     >
@@ -179,7 +197,7 @@ function Shell() {
       <div className="main">
         <Titlebar />
         <main className="stage" aria-label="Workspace">
-          <div key={pageKey} className="page-layer">
+          <div key={pageKey} className="page-layer" data-page={route.kind}>
             {route.kind === "launcher" ? <LauncherPage /> : null}
             {route.kind === "conversation" ? <ConversationPage /> : null}
             {route.kind === "inbox" ? <InboxPage /> : null}

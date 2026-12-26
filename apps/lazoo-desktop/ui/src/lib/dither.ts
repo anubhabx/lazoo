@@ -259,9 +259,33 @@ export function installDitherFields(
   );
   const url = ditherRamp(ink, 0.09, 160, 2);
   if (url) root.style.setProperty("--lz-dither-ramp", `url("${url}")`);
+  const corner = ditherCorner();
+  if (corner) root.style.setProperty("--lz-dither-corner", `url("${corner}")`);
 }
 
 const fields = new Map<string, string>();
+
+/** A binary mask. Change the density of the cells, keeping each dot at one tone. */
+function ditherCorner(): string {
+  const cached = fields.get("corner");
+  if (cached) return cached;
+  const canvas = document.createElement("canvas");
+  const cell = 2;
+  canvas.width = 144;
+  canvas.height = 60;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  for (let y = 0; y < canvas.height; y += cell) {
+    for (let x = 0; x < canvas.width; x += cell) {
+      const level = (x / canvas.width) * (1 - y / canvas.height);
+      if (level * level > bayer(x / cell, y / cell))
+        ctx.fillRect(x, y, cell, cell);
+    }
+  }
+  const url = canvas.toDataURL("image/png");
+  fields.set("corner", url);
+  return url;
+}
 
 /**
  * A dithered vertical ramp from `ink` (top) to transparent (bottom), as a data

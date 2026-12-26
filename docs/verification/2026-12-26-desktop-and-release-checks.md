@@ -36,3 +36,13 @@ matching and a nonmatching title. The restored chat returned to Recents and
 remained there after a second restart.
 
 [Searching the local archive](desktop-2026-12-26/archive.png)
+
+## Motion and dithering (#73)
+
+Pointer navigation took 160 ms. Keyboard navigation and reduced motion skipped
+the transition. Only one route remained mounted. Both static dither masks
+rendered in the release WebView. WebView2 also reported blocked inline styles
+at startup, including a terminal scrollbar style. The app's content security
+policy was unchanged. Vite still warns about a chunk over 500 kB.
+
+[Keyboard-opened command palette](desktop-2026-12-26/command-palette.png)

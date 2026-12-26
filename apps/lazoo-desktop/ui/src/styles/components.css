@@ -626,6 +626,7 @@ label.chip:hover {
 /* ---- page frame: the one layout every page uses ------------------------------ */
 
 .page-frame {
+  background: var(--lz-dither-ramp) repeat-x;
   position: absolute;
   inset: 0;
   overflow: auto;
@@ -763,6 +764,49 @@ label.chip:hover {
   overflow-wrap: anywhere;
   gap: var(--lz-space-12);
   padding: var(--lz-space-16);
+}
+
+/* Repeat the 2px cells at native resolution. Fade the field towards text
+   instead of scaling one tile or shifting the controls inside the card. */
+:is(.card, .dialog, .toast) {
+  position: relative;
+  isolation: isolate;
+}
+
+:is(.card, .dialog, .toast)::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: 0 0 auto auto;
+  width: min(42%, 144px);
+  height: min(100%, 60px);
+  background-color: var(--lz-color-accent);
+  mask: var(--lz-dither-corner) right top no-repeat;
+  opacity: 0.13;
+}
+
+.card {
+  transition: border-color var(--t-fast) var(--ease);
+}
+
+.card:is(:hover, :focus-within) {
+  border-color: var(--lz-color-border-strong);
+}
+
+.card:is(:hover, :focus-within)::before {
+  opacity: 0.24;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .shell[data-input="pointer"] .card::before {
+    transition:
+      opacity var(--t-panel) var(--ease),
+      transform var(--t-panel) var(--ease);
+  }
+  .shell[data-input="pointer"] .card:hover::before {
+    transform: translateX(calc(-1 * var(--lz-motion-micro)));
+  }
 }
 
 .card + .card,
