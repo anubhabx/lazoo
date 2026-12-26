@@ -172,6 +172,25 @@ fn production_binary_enables_tauri_custom_protocol_by_default() {
 }
 
 #[test]
+fn desktop_acceptance_input_and_capture_stay_in_the_test_window() {
+    let shell = fs::read_to_string(manifest_path("../../scripts/acceptance/desktop-shell.ps1"))
+        .expect("desktop acceptance script");
+    let keys = fs::read_to_string(manifest_path("ui/desktop-keyboard.mjs"))
+        .expect("desktop keyboard driver");
+
+    assert!(!shell.contains("System.Windows.Forms.SendKeys"));
+    assert!(!shell.contains("SetForegroundWindow"));
+    assert!(!shell.contains("CopyFromScreen"));
+    assert!(shell.contains("WEBVIEW2_USER_DATA_FOLDER"));
+    assert!(shell.contains("--remote-debugging-port=0"));
+    assert!(shell.contains("--remote-debugging-address=127.0.0.1"));
+    assert!(keys.contains("DevToolsActivePort"));
+    assert!(keys.contains("ws://127.0.0.1:"));
+    assert!(keys.contains("keyboard.press"));
+    assert!(keys.contains("press(\"Enter\")"));
+}
+
+#[test]
 fn desktop_acceptance_covers_frontend_assets_and_native_interactions() {
     let script = fs::read_to_string(manifest_path("../../scripts/acceptance/desktop-shell.ps1"))
         .expect("desktop acceptance script");
@@ -185,18 +204,17 @@ fn desktop_acceptance_covers_frontend_assets_and_native_interactions() {
     assert!(script.contains("Minimize window"));
     assert!(script.contains("Maximize or restore window"));
     assert!(script.contains("Close window"));
-    assert!(script.contains("function Send-WindowKeys"));
-    assert!(script.contains("'^k'"));
+    assert!(script.contains("Send-DesktopKeys 'Control+k'"));
     assert!(script.contains("Search commands"));
-    assert!(script.contains("'inbox{ENTER}'"));
-    assert!(script.contains("'^n'"));
+    assert!(script.contains("Send-DesktopKeys 'inbox'"));
+    assert!(script.contains("Send-DesktopKeys 'Control+n'"));
     assert!(script.contains("What should the team work on?"));
     assert!(script.contains("Collapse Desktop acceptance"));
     assert!(script.contains("Set up your team"));
     assert!(script.contains("Nothing needs you"));
     assert!(script.contains("Register a project"));
     assert!(script.contains("$Configuration"));
-    assert!(script.contains("'{ESC}'"));
+    assert!(script.contains("Send-DesktopKeys 'Escape'"));
     assert!(script.contains("function Invoke-AutomationElement"));
     assert!(script.contains("1180, 760"));
     assert!(script.contains("860, 620"));

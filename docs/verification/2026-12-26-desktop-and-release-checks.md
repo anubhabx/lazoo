@@ -64,3 +64,15 @@ The compiled desktop reported schema 25.
 The machine already had Lazoo installed. The install and uninstall check would
 remove it, so that check remains for a clean runner. The staging command
 correctly refused the unverified installer. No release was published.
+
+## Desktop keyboard automation (#89)
+
+The previous Windows test could send shortcuts to another application when
+focus changed. The script now targets a WebView inside its own disposable
+profile. The native checks still observe the search results, Inbox, launcher,
+project settings, daemon schema, window captures and process cleanup.
+
+Three consecutive runs of `pwsh -File scripts/acceptance/desktop-shell.ps1 -SkipBuild`
+passed with separate profiles. The third used the freshly gate-built binaries.
+Four malformed endpoint fixtures were rejected before connecting. The display used 100% text
+scaling, so the optional 200% capture was not exercised.

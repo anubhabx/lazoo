@@ -14,11 +14,11 @@ function Assert-True([bool]$Condition, [string]$Label) {
     if (-not $Condition) { throw "$Label expected true" }
 }
 
-function Invoke-Json([string[]]$Arguments) {
+function Invoke-Json([string[]]$Arguments, [string]$DataRoot = $script:dataRoot) {
     $previousRoot = $env:LAZOO_DATA_ROOT
     $previousPreference = $ErrorActionPreference
     try {
-        $env:LAZOO_DATA_ROOT = $script:dataRoot
+        $env:LAZOO_DATA_ROOT = $DataRoot
         $ErrorActionPreference = 'Continue'
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $captured = @(& $script:ctlExe --json @Arguments 2>&1)
@@ -39,11 +39,11 @@ function Invoke-Json([string[]]$Arguments) {
     }
 }
 
-function Wait-Status([int]$TimeoutSeconds = 20) {
+function Wait-Status([int]$TimeoutSeconds = 20, [string]$DataRoot = $script:dataRoot) {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $lastError = ''
     while ([DateTime]::UtcNow -lt $deadline) {
-        try { return Invoke-Json @('status') } catch { $lastError = $_.Exception.Message }
+        try { return Invoke-Json @('status') -DataRoot $DataRoot } catch { $lastError = $_.Exception.Message }
         Start-Sleep -Milliseconds 100
     }
     throw "daemon did not become ready: $lastError"
@@ -63,6 +63,10 @@ function Start-HiddenProcess(
     $startInfo.RedirectStandardOutput = $RedirectOutput
     $startInfo.RedirectStandardError = $RedirectOutput
     $startInfo.EnvironmentVariables['LAZOO_DATA_ROOT'] = $DataRoot
+    if ($Executable -eq $desktopExe) {
+        $startInfo.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $webviewProfile
+        $startInfo.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
+    }
     return [Diagnostics.Process]::Start($startInfo)
 }
 
@@ -90,14 +94,11 @@ function Get-DescendantProcessIds([int]$RootProcessId) {
 
 function Stop-OwnedProcess(
     [Diagnostics.Process]$Process,
-    [int]$TimeoutMilliseconds = 5000,
-    [int]$ProbeDelayMilliseconds = 0
+    [int]$TimeoutMilliseconds = 5000
 ) {
     if ($null -eq $Process) { return $true }
     try {
-        if ($ProbeDelayMilliseconds -gt 0) {
-            Start-Sleep -Milliseconds $ProbeDelayMilliseconds
-        }
+        if ($Process.HasExited) { return $true }
         Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
         return $Process.WaitForExit($TimeoutMilliseconds)
     } catch {
@@ -123,19 +124,8 @@ function Wait-DescendantProcess(
     throw "process $RootProcessId did not start a descendant named $ProcessName"
 }
 
-function Stop-OwnedProcessTree(
-    [int]$RootProcessId,
-    [int]$PreStopProbeDelayMilliseconds = 0,
-    [int]$RootStopProbeDelayMilliseconds = 0
-) {
+function Stop-OwnedProcessTree([int]$RootProcessId) {
     $observedDescendants = [Collections.Generic.HashSet[int]]::new()
-    foreach ($candidateId in @(Get-DescendantProcessIds $RootProcessId)) {
-        $observedDescendants.Add($candidateId) | Out-Null
-    }
-
-    if ($PreStopProbeDelayMilliseconds -gt 0) {
-        Start-Sleep -Milliseconds $PreStopProbeDelayMilliseconds
-    }
     foreach ($candidateId in @(Get-DescendantProcessIds $RootProcessId)) {
         $observedDescendants.Add($candidateId) | Out-Null
     }
@@ -143,7 +133,7 @@ function Stop-OwnedProcessTree(
     $rootProcess = Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue
     if ($null -ne $rootProcess) {
         Assert-True (
-            Stop-OwnedProcess $rootProcess 5000 $RootStopProbeDelayMilliseconds
+            Stop-OwnedProcess $rootProcess
         ) "process-tree root $RootProcessId stopped"
     }
 
@@ -168,10 +158,12 @@ function Wait-Window([Diagnostics.Process]$Process, [int]$TimeoutSeconds = 20) {
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($Process.HasExited) { throw "desktop exited early with code $($Process.ExitCode)" }
         $Process.Refresh()
-        if ($Process.MainWindowHandle -ne [IntPtr]::Zero) { return $Process.MainWindowHandle }
+        if ($Process.MainWindowHandle -ne [IntPtr]::Zero -and $Process.MainWindowTitle) {
+            return $Process.MainWindowHandle
+        }
         Start-Sleep -Milliseconds 100
     }
-    throw 'desktop did not expose a main window handle'
+    throw 'desktop did not expose a titled main window'
 }
 
 function Get-AutomationNames([IntPtr]$WindowHandle) {
@@ -317,19 +309,11 @@ function Invoke-AutomationOption([System.Windows.Automation.AutomationElement]$E
     throw "automation element '$($Element.Current.Name)' exposes no Invoke, SelectionItem, ExpandCollapse, or Toggle pattern"
 }
 
-function Send-WindowKeys(
-    [IntPtr]$WindowHandle,
-    [string]$Keys,
-    [System.Windows.Automation.AutomationElement]$FocusElement = $null
-) {
-    Assert-True ([WindowNative]::BringToFront($WindowHandle)) 'window activated for keyboard input'
-    Start-Sleep -Milliseconds 150
-    if ($null -ne $FocusElement) {
-        $FocusElement.SetFocus()
-        Start-Sleep -Milliseconds 100
-    }
-    [System.Windows.Forms.SendKeys]::SendWait($Keys)
-    Start-Sleep -Milliseconds 150
+function Send-DesktopKeys([string]$Command) {
+    # OS-wide SendKeys follows whichever app happens to have focus. Only the
+    # disposable desktop receives the debugging arguments and keyboard input.
+    & node (Join-Path $repoRoot 'apps/lazoo-desktop/ui/desktop-keyboard.mjs') $webviewProfile $Command
+    Assert-Equal $LASTEXITCODE 0 "send $Command to the test desktop"
 }
 
 function Invoke-AutomationElement([System.Windows.Automation.AutomationElement]$Element) {
@@ -341,20 +325,6 @@ function Invoke-AutomationElement([System.Windows.Automation.AutomationElement]$
         throw "automation element '$($Element.Current.Name)' does not expose InvokePattern"
     }
     ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
-}
-
-function Assert-FocusedAutomationName([string]$Prefix, [string]$Label) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(5)
-    $lastName = ''
-    while ([DateTime]::UtcNow -lt $deadline) {
-        try {
-            $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-            $lastName = $focused.Current.Name
-            if ($lastName.StartsWith($Prefix, [StringComparison]::Ordinal)) { return }
-        } catch { }
-        Start-Sleep -Milliseconds 100
-    }
-    throw "$Label expected focused name starting '$Prefix' but found '$lastName'"
 }
 
 function Test-DesktopRuntimeAssets([string]$DistRoot) {
@@ -420,8 +390,6 @@ function Test-DesktopRuntimeAssets([string]$DistRoot) {
 }
 
 function Capture-Window([IntPtr]$WindowHandle, [string]$Path) {
-    Assert-True ([WindowNative]::BringToFront($WindowHandle)) 'window brought to foreground'
-    Start-Sleep -Milliseconds 350
     $bounds = [WindowNative]::GetBounds($WindowHandle)
     Assert-True ($bounds.Width -gt 0 -and $bounds.Height -gt 0) 'window screenshot bounds'
     $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
@@ -433,9 +401,7 @@ function Capture-Window([IntPtr]$WindowHandle, [string]$Path) {
         } finally {
             $graphics.ReleaseHdc($deviceContext)
         }
-        if (-not $captured) {
-            $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
-        }
+        Assert-True $captured 'capture only the test window'
         $bitmap.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
     } finally {
         $graphics.Dispose()
@@ -447,7 +413,6 @@ function Capture-Window([IntPtr]$WindowHandle, [string]$Path) {
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -469,35 +434,8 @@ public static class WindowNative {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool MoveWindow(IntPtr window, int x, int y, int width, int height, bool repaint);
 
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr window, int command);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr window);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetWindowPos(
-        IntPtr window,
-        IntPtr insertAfter,
-        int x,
-        int y,
-        int width,
-        int height,
-        uint flags
-    );
-
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PrintWindow(IntPtr window, IntPtr deviceContext, uint flags);
-
-    public static bool BringToFront(IntPtr window) {
-        const uint NoMove = 0x0002;
-        const uint NoSize = 0x0001;
-        const uint Show = 0x0040;
-        ShowWindow(window, 9);
-        bool raised = SetWindowPos(window, new IntPtr(-1), 0, 0, 0, 0, NoMove | NoSize | Show);
-        SetForegroundWindow(window);
-        return raised;
-    }
 
     public static bool PrintCompleteWindow(IntPtr window, IntPtr deviceContext) {
         return PrintWindow(window, deviceContext, 2);
@@ -532,6 +470,7 @@ $manifestPath = Join-Path $artifactDir 'desktop-shell-manifest.json'
 $runId = [Guid]::NewGuid().ToString('N')
 $runRoot = Join-Path ([IO.Path]::GetTempPath()) "lazoo-desktop-acceptance-$runId"
 $script:dataRoot = Join-Path $runRoot 'data'
+$webviewProfile = Join-Path $runRoot 'webview'
 $projectRoot = Join-Path $runRoot 'repository'
 $cleanupOwnedRoot = Join-Path $runRoot 'cleanup-owned'
 $cleanupUnrelatedRoot = Join-Path $runRoot 'cleanup-unrelated'
@@ -622,23 +561,26 @@ try {
     $gates.releaseBuild = 'PASS'
 
     $hostExecutable = (Get-Process -Id $PID).Path
-    $cleanupExitProbe = Start-HiddenProcess $hostExecutable $cleanupOwnedRoot $true '-NoProfile -Command "Start-Sleep -Milliseconds 250"'
-    $null = @(Stop-OwnedProcessTree $cleanupExitProbe.Id 0 500)
+    $cleanupExitProbe = Start-HiddenProcess $hostExecutable $cleanupOwnedRoot $true '-NoProfile -Command "exit 0"'
     Assert-True $cleanupExitProbe.WaitForExit(5000) 'self-exiting cleanup-probe root stopped'
+    Assert-True (Stop-OwnedProcess $cleanupExitProbe) 'cleanup accepts an already exited process'
+    $null = @(Stop-OwnedProcessTree $cleanupExitProbe.Id)
     Assert-Equal $cleanupExitProbe.ExitCode 0 'cleanup tolerates root exiting before stop request'
     $cleanupExitProbe = $null
 
     $cleanupProbeKeeper = Start-HiddenProcess $script:keeperExe $cleanupOwnedRoot $true
     $ownedProbeDaemon = Wait-DescendantProcess $cleanupProbeKeeper.Id 'lazood.exe'
     $cleanupProbeOther = Start-HiddenProcess $script:daemonExe $cleanupUnrelatedRoot $true
-    Start-Sleep -Milliseconds 500
+    $null = Wait-Status -DataRoot $cleanupUnrelatedRoot
     Assert-True (-not $cleanupProbeOther.HasExited) 'unrelated cleanup-probe daemon started'
 
     Assert-True (Stop-OwnedProcess $ownedProbeDaemon) 'cleanup-probe daemon stopped to force restart'
-    $observedDuringCleanup = @(Stop-OwnedProcessTree $cleanupProbeKeeper.Id 1500)
+    $restarted = Wait-DescendantProcess $cleanupProbeKeeper.Id 'lazood.exe'
+    Assert-True ($restarted.Id -ne $ownedProbeDaemon.Id) 'keeper restarted the stopped daemon'
+    $observedDuringCleanup = @(Stop-OwnedProcessTree $cleanupProbeKeeper.Id)
     Assert-True $cleanupProbeKeeper.WaitForExit(5000) 'cleanup-probe keeper stopped'
     Assert-True (
-        @($observedDuringCleanup | Where-Object { $_ -ne $ownedProbeDaemon.Id }).Count -gt 0
+        $observedDuringCleanup -contains $restarted.Id
     ) 'cleanup observed a restarted daemon before stopping the keeper'
     Assert-Equal @(Get-DescendantProcessIds $cleanupProbeKeeper.Id).Count 0 'cleanup drained restarted descendants'
     Assert-True (-not $cleanupProbeOther.HasExited) 'cleanup preserves unrelated daemon from same binary'
@@ -723,25 +665,23 @@ try {
     Wait-UiText $windowHandle @('Start the first conversation') | Out-Null
     $gates.projectSidebar = 'PASS'
 
-    $commandTrigger = Wait-AutomationElement $windowHandle 'Open command palette'
-    Send-WindowKeys $windowHandle '^k' $commandTrigger
+    Send-DesktopKeys 'Control+k'
     Wait-UiText $windowHandle @('Search commands') | Out-Null
     Wait-AutomationElement $windowHandle 'Inbox' | Out-Null
     Wait-AutomationElement $windowHandle 'New work' | Out-Null
     Capture-Window $windowHandle $commandPaletteScreenshot | Out-Null
 
-    $searchBox = Wait-AutomationElement $windowHandle 'Search commands'
-    Send-WindowKeys $windowHandle 'inbox{ENTER}' $searchBox
+    Send-DesktopKeys 'inbox'
     Wait-UiTextAbsent $windowHandle @('Search commands')
     Wait-UiText $windowHandle @('Inbox', 'Nothing needs you') | Out-Null
 
     $commandTrigger = Wait-AutomationElement $windowHandle 'Open command palette'
     Invoke-AutomationElement $commandTrigger
     Wait-AutomationElement $windowHandle 'Search commands' | Out-Null
-    Send-WindowKeys $windowHandle '{ESC}'
+    Send-DesktopKeys 'Escape'
     Wait-UiTextAbsent $windowHandle @('Search commands')
 
-    Send-WindowKeys $windowHandle '^n'
+    Send-DesktopKeys 'Control+n'
     Wait-UiText $windowHandle @('What should the team work on?') | Out-Null
     $gates.commandPaletteKeyboard = 'PASS'
 
