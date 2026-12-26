@@ -1,0 +1,89 @@
+name: Verify Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Merged candidate version (vX.Y.Z)
+        required: true
+        type: string
+      draft:
+        description: Create a draft release after verification
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: lazoo-release-windows
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install pinned Changie
+        shell: pwsh
+        run: ./scripts/release/install-changie.ps1
+      - name: Check the release tag and versioned notes
+        run: python -B scripts/release/notes.py --verify "$env:TAG"
+      - name: Check staging with synthetic files
+        run: python -B scripts/release/test_stage.py
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/lazoo-desktop/ui/package-lock.json
+      - run: rustup toolchain install
+      - name: Build, install, start, query and uninstall on the runner
+        run: pwsh -File scripts/build-installer.ps1 -Verify
+      - name: Check the installer manifest and stage release files
+        run: python -B scripts/release/stage.py "$env:TAG" "$env:GITHUB_SHA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-candidate
+          path: artifacts/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  draft:
+    if: inputs.draft && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-candidate
+      - name: Recheck the download and create a new unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          exe="Lazoo_${TAG#v}_x64-setup.exe"
+          [[ -s "$exe" && -s notes.md ]]
+          sha256sum "$exe" | diff - "$exe.sha256"
+          repo="repos/$GITHUB_REPOSITORY"
+          tags=$(gh api "$repo/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          releases=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "refs/tags/$TAG" <<<"$tags" || grep -Fxq "$TAG" <<<"$releases"; then
+            echo "That version already has a tag or release. Review it before proceeding."
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+            --target "$GITHUB_SHA" --title "Lazoo $TAG" --notes-file notes.md \
+            "$exe" "$exe.sha256"

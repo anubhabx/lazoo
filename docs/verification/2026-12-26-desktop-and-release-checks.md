@@ -53,3 +53,14 @@ All three note tests passed. In disposable copies, Changie v1.27.0 prepared
 v0.1.1 automatically and v0.2.0 on explicit request. Each run included all 18
 pending entries. Verification accepted the matching version and rejected
 v9.9.9. The working versions were unchanged.
+
+## Windows candidate (#75)
+
+The six staging tests passed. The unsigned installer built from the combined
+application sources was 9,382,904 bytes. Its SHA-256 matched the build manifest
+and the delivery copy. All four staged service binaries matched the build.
+The compiled desktop reported schema 25.
+
+The machine already had Lazoo installed. The install and uninstall check would
+remove it, so that check remains for a clean runner. The staging command
+correctly refused the unverified installer. No release was published.

@@ -24,3 +24,12 @@ One version covers all workspace packages, the Tauri desktop, its installer and 
 4. A merged version is a release candidate. GitHub Releases is the authority on available downloads. Do not reuse a published version or move its tag.
 
 To rehearse preparation locally, use a disposable checkout. `python -B scripts/release/notes.py --prepare auto` consumes pending files, writes versioned notes and updates Cargo.toml, Cargo.lock and the desktop configuration. It neither pushes nor publishes. Run `python -B scripts/release/test_notes.py` to exercise preparation in temporary directories.
+
+## Verify the Windows candidate
+
+After the release PR is merged, run **Verify Windows release** on main with the exact tag from the changelog. Leave **Create a draft release** unchecked for a rehearsal. This workflow only runs on request.
+
+- The Windows job has read access. It checks the version against the workspace, lockfile, Tauri and latest dated notes, and requires an empty unreleased queue. It runs the existing installer verification on an isolated runner. Never run that check against a user's installation.
+- Staging rejects a missing or failed check, the wrong source commit, an unexpected filename, or a mismatched size or SHA-256. The run keeps the installer, checksum and draft notes in the `windows-candidate` artifact for three days. The installer is unsigned. For a local check of staging alone use `python -B scripts/release/test_stage.py`. It uses synthetic data.
+- To create a draft, run the workflow with the box checked. It verifies a fresh candidate. A separate write-enabled job compares the transferred installer against the checksum and refuses to reuse a tag or release. It attaches only the EXE and its checksum. A failed upload can leave an incomplete draft. Inspect that draft before doing anything else.
+- Review the commit, assets, digest, upgrade guidance and known limitations. Confirm the local gate and live-provider checks separately. Publish manually only after explicit owner approval. There is no automatic publication or tag replacement.
