@@ -6,3 +6,6 @@ apps/lazoo-desktop/ui/**/*.js text eol=lf
 apps/lazoo-desktop/ui/**/*.json text eol=lf
 apps/lazoo-desktop/ui/**/*.ts text eol=lf
 apps/lazoo-desktop/ui/**/*.tsx text eol=lf
+.changes/** text eol=lf
+.changie.yaml text eol=lf
+CHANGELOG.md text eol=lf

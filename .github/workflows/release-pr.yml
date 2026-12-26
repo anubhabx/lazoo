@@ -1,0 +1,85 @@
+name: Prepare release PR
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Use auto or an explicit vX.Y.Z'
+        default: auto
+        required: true
+        type: string
+
+concurrency:
+  group: lazoo-release-pr
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.LAZOO_RELEASE_PRS == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BRANCH: chore/74-release-next
+      REQUESTED: ${{ inputs.version || 'auto' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Check whether there are notes to release
+        id: pending
+        run: |
+          if compgen -G '.changes/unreleased/*.yaml' > /dev/null; then echo 'found=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Install pinned Changie
+        if: steps.pending.outputs.found == 'true'
+        shell: pwsh
+        run: ./scripts/release/install-changie.ps1
+      - name: Prepare the version, lockfile and release notes
+        if: steps.pending.outputs.found == 'true'
+        id: prepare
+        run: |
+          set -euo pipefail
+          python3 -B scripts/release/test_notes.py
+          version=$(python3 -B scripts/release/notes.py --prepare "$REQUESTED")
+          python3 -B scripts/release/notes.py --verify "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Refresh the automation-owned draft
+        if: steps.pending.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- .changes CHANGELOG.md Cargo.toml Cargo.lock apps/lazoo-desktop/tauri.conf.json
+          git diff --cached --check
+          parents=(-p "$GITHUB_SHA")
+          if git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
+            prior=$(git rev-parse "origin/$BRANCH")
+            if [[ "$(git log -1 --format=%ae "$prior")" != '41898282+github-actions[bot]@users.noreply.github.com' ]]; then
+              echo "Release branch has manual commits. Resolve them before refreshing."; exit 1
+            fi
+            # Keep history fast-forwardable while regenerating only from this main revision.
+            if ! git merge-base --is-ancestor "$prior" "$GITHUB_SHA"; then parents+=(-p "$prior"); fi
+          fi
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]] || { echo 'main advanced. Rerun on its latest commit.'; exit 1; }
+          title="chore: prepare Lazoo $VERSION"
+          commit=$(git commit-tree "$(git write-tree)" "${parents[@]}" -m "$title")
+          git push origin "$commit:refs/heads/$BRANCH"
+          body="$RUNNER_TEMP/release-body.md"
+          {
+            echo "Generated from $GITHUB_SHA. Review the bump, migration notes and known limits. Run CI and the full local gate before merging. Publishing is separate."
+            echo
+            cat ".changes/$VERSION.md"
+          } > "$body"
+          pr=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$pr" ]]; then
+            gh pr edit "$pr" --title "$title" --body-file "$body"
+          else
+            gh pr create --draft --base main --head "$BRANCH" --title "$title" --body-file "$body"
+          fi

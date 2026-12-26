@@ -1,0 +1,32 @@
+changesDir: .changes
+unreleasedDir: unreleased
+headerPath: header.tpl.md
+changelogPath: CHANGELOG.md
+versionExt: md
+versionFormat: '## {{.Version}} - {{.Time.Format "2006-01-02"}}'
+fragmentFileFormat: '{{.Kind}}-{{uuidv4}}'
+kindFormat: '### {{.Kind}}'
+changeFormat: '- {{.Body}}'
+# Lazoo 0.x policy. Revisit Breaking and Removed before shipping 1.0.
+kinds:
+  - label: Breaking
+    auto: minor
+  - label: Fixed
+    auto: patch
+  - label: Security
+    auto: patch
+  - label: Added
+    auto: minor
+  - label: Changed
+    auto: minor
+  - label: Deprecated
+    auto: minor
+  - label: Removed
+    auto: minor
+newlines:
+  afterChangelogHeader: 0
+  beforeChangelogVersion: 1
+  afterVersion: 0
+  afterKind: 1
+  beforeKind: 1
+  endOfVersion: 1

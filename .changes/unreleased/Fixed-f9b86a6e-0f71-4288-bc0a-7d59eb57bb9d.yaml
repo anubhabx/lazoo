@@ -1,0 +1,3 @@
+kind: Fixed
+body: Terminals fit within the pane padding and follow replacement sessions. Codex and OpenCode views handle longer conversation histories. [#61](https://github.com/anubhabx/lazoo/issues/61)
+time: 2026-12-26T15:21:16.9552492+05:30

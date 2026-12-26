@@ -1,0 +1,3 @@
+kind: Fixed
+body: A slow Skills request now shows a timeout instead of saying the local service is offline.
+time: 2026-12-26T01:04:03.6028107+05:30

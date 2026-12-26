@@ -1,0 +1,3 @@
+kind: Fixed
+body: When an agent fails to start, Lazoo shows the reason and saves the local service log for troubleshooting.
+time: 2026-12-26T01:04:03.5638428+05:30

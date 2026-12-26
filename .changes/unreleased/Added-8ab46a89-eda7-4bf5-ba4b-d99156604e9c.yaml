@@ -1,0 +1,3 @@
+kind: Added
+body: Browse for a project with the Windows folder picker. Lazoo flags folders that are not Git repositories before you add them.
+time: 2026-12-26T01:04:03.7295533+05:30

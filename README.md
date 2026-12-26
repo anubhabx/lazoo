@@ -31,6 +31,8 @@ The slice-by-slice record of what is built and verified is in [docs/STATUS.md](d
 
 ## Install
 
+**The [v0.1.0 preview](https://github.com/anubhabx/lazoo/releases/tag/v0.1.0) is deprecated.** Claude Code sessions can time out on startup. Use a newer build only once it is published. See the [changelog](CHANGELOG.md), [pending changes](.changes/unreleased/) and any open [release preview](https://github.com/anubhabx/lazoo/pulls?q=is%3Apr+is%3Aopen+head%3Achore%2F74-release-next).
+
 Download `Lazoo_<version>_x64-setup.exe` from the [releases page](https://github.com/anubhabx/lazoo/releases) and run it. The installer is not code-signed yet, so Windows SmartScreen warns on first run: choose **More info**, then **Run anyway**. Each release lists the installer's SHA-256 so you can check the download with `Get-FileHash`.
 
 To build the same installer yourself:

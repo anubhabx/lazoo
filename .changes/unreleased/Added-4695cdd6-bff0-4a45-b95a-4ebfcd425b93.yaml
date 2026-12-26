@@ -1,0 +1,3 @@
+kind: Added
+body: Full access is an explicit choice for supported harnesses. It can bypass prompts and sandboxing. Existing employees keep their settings and Ask remains the default. [#62](https://github.com/anubhabx/lazoo/issues/62)
+time: 2026-12-26T15:21:17.2193183+05:30
