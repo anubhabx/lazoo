@@ -274,6 +274,7 @@ pub struct App {
     resource_budget_error: Option<String>,
     terminals: Arc<Mutex<terminal::TerminalState>>,
     extensions: Arc<Mutex<extensions::ExtensionService>>,
+    plugin_reads: Arc<tokio::sync::Semaphore>,
     describe_cache: Arc<describe::DescribeCache>,
 }
 
@@ -373,6 +374,7 @@ impl App {
             resource_budget_error: None,
             terminals: Arc::new(Mutex::new(terminal::TerminalState::default())),
             extensions: Arc::new(Mutex::new(extensions::ExtensionService::default())),
+            plugin_reads: Arc::new(tokio::sync::Semaphore::new(3)),
             describe_cache: Arc::new(describe::DescribeCache::default()),
         };
         app.configuration_recover_startup()?;

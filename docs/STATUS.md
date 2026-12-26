@@ -173,7 +173,7 @@ tree URL), any Git URL or a local folder: preview what the source contains, pick
 harnesses that should see them, and choose link (one copy, junctions into each harness) or copy.
 It also lists what every harness already reads on this computer. **Settings → Plugins** shows each
 harness's own plugins and marketplaces and runs installs, removals and toggles through that
-harness's CLI after showing the exact commands.
+harness's CLI after showing the exact commands. The desktop reads one selected profile at a time. A 15-second timeout offers a retry. The CLI can still list all profiles.
 
 The daemon and `lazooctl` expose a preview-first extension contract: `skill list`,
 `skill source preview`, `skill update-preview`, `skill install|update|expose|unexpose|remove`,

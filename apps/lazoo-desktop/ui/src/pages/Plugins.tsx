@@ -24,6 +24,7 @@ import {
   isExpired,
   isStale,
   pendingPaths,
+  sameTarget,
   targetKey,
   targetLabel,
   targetParam,
@@ -43,12 +44,11 @@ import type {
   PluginPreview,
   PluginRecord,
   PluginTargetOutcome,
-  PluginTargetState,
   PluginTargetStatus,
   ProviderAccountsSnapshot,
   RpcFailure,
 } from "../lib/protocol";
-import { Failure, useRead } from "../lib/useRead";
+import { useRead } from "../lib/useRead";
 import { providerLabel, words } from "../lib/util";
 
 type Call<T> = { ok: true; value: T } | { ok: false; error: RpcFailure };
@@ -162,16 +162,26 @@ function marketplaceName(name: string): string {
   return at > 0 ? name.slice(at + 1) : "";
 }
 
+function availableTargets(list: PluginListResult | null) {
+  return (
+    list?.availableTargets ?? list?.targets.map((entry) => entry.target) ?? []
+  );
+}
+
 export function PluginsPage() {
   const store = useStore();
   const bridge = useBridge();
   const { extensionBusy } = useAppState();
-  const read = useRead<PluginListResult>("plugin.list", {});
+  const [provider, setProvider] = useState(EXTENSION_PROVIDERS[0]!);
+  const [profile, setProfile] = useState<string | null>(null);
+  const target = targetParam({ provider, accountId: profile });
+  const read = useRead<PluginListResult>("plugin.list", { target }, [
+    provider,
+    profile,
+  ]);
   useExtensionSync(read.reload);
   const accounts = useRead<ProviderAccountsSnapshot>("provider.accounts.list");
   const list = read.data;
-  const [provider, setProvider] = useState(EXTENSION_PROVIDERS[0]!);
-  const [profile, setProfile] = useState<string | null>(null);
   const [change, setChange] = useState<Change | null>(null);
   const [installing, setInstalling] = useState(false);
   const [working, setWorking] = useState(false);
@@ -189,16 +199,20 @@ export function PluginsPage() {
     [accounts.data],
   );
   const capability = capabilityOf(list, provider);
-  const targets = (list?.targets ?? []).filter(
-    (entry) => entry.target.provider === provider,
+  const targets = availableTargets(list).filter(
+    (entry) => entry.provider === provider,
   );
-  const state: PluginTargetState | null =
-    targets.find((entry) => (entry.target.accountId ?? null) === profile) ??
-    targets.find((entry) => !entry.target.accountId) ??
-    null;
-  const target: ExtensionTarget = state?.target ?? { provider };
-  const observed = state?.observed ?? null;
-  const blocked = extensionBusy || working || Boolean(list?.pending);
+  // The previous tab's directory can still populate the switcher while the new
+  // read is pending. Its plugins must never be actionable on another profile.
+  const state = list?.targets.find((entry) => sameTarget(entry.target, target));
+  const failure = read.error ?? state?.error;
+  const observed = read.error ? null : (state?.observed ?? null);
+  const blocked =
+    extensionBusy ||
+    working ||
+    Boolean(list?.pending) ||
+    !state ||
+    !!read.error;
   const paused = Boolean(list?.pending) && !extensionBusy;
 
   function countFor(entry: string) {
@@ -319,7 +333,6 @@ export function PluginsPage() {
           </div>
         }
       />
-      <Failure error={read.error} />
 
       {paused && list ? (
         <div className="ext-note" role="alert" data-tone="warning">
@@ -336,12 +349,6 @@ export function PluginsPage() {
       {extensionBusy ? (
         <p className="meta" role="status">
           A change is in progress. Controls return when it finishes.
-        </p>
-      ) : null}
-
-      {!list && !read.error ? (
-        <p className="meta" role="status">
-          Asking each harness what is installed. This can take a few seconds.
         </p>
       ) : null}
 
@@ -362,7 +369,7 @@ export function PluginsPage() {
         </section>
       ) : null}
 
-      {targets.length > 1 ? (
+      {targets.length > 1 || profile ? (
         <div className="ext-target">
           <Field label="Profile" htmlFor="plugin-target">
             <select
@@ -373,14 +380,11 @@ export function PluginsPage() {
             >
               <option value="">Personal</option>
               {targets
-                .filter((entry) => entry.target.accountId)
+                .filter((entry) => entry.accountId)
                 .map((entry) => (
-                  <option
-                    key={entry.target.accountId}
-                    value={entry.target.accountId!}
-                  >
-                    {profiles.get(entry.target.accountId!) ??
-                      `Profile ${entry.target.accountId!.slice(0, 8)}`}
+                  <option key={entry.accountId} value={entry.accountId!}>
+                    {profiles.get(entry.accountId!) ??
+                      `Profile ${entry.accountId!.slice(0, 8)}`}
                   </option>
                 ))}
             </select>
@@ -388,15 +392,22 @@ export function PluginsPage() {
         </div>
       ) : null}
 
-      {state?.error ? (
-        <Section label="Harness status">
-          {state.error.code === "LZ-EXTENSION-NOT-DETECTED" ? (
+      {failure ? (
+        <Section label="Harness status" className="stack">
+          {failure.code === "LZ-EXTENSION-NOT-DETECTED" ? (
             <p className="meta">
               {providerLabel(provider)} was not detected on this computer.
             </p>
           ) : null}
-          <ErrorLine error={state.error} />
+          <ErrorLine error={failure} />
+          <div>
+            <Button onClick={read.reload}>Retry loading plugins</Button>
+          </div>
         </Section>
+      ) : !state ? (
+        <p className="meta" role="status">
+          Reading plugins for {providerLabel(provider)}…
+        </p>
       ) : null}
 
       {observed ? (
@@ -931,15 +942,13 @@ function InstallDialog({
   }, [open]);
 
   const npm = looksLikeNpm(name);
-  const options = (list?.targets ?? []).filter(
+  const options = availableTargets(list).filter(
     (entry) =>
-      EXTENSION_PROVIDERS.includes(entry.target.provider) &&
-      can(capabilityOf(list, entry.target.provider), "install") &&
-      (entry.target.provider !== "opencode" || npm),
+      EXTENSION_PROVIDERS.includes(entry.provider) &&
+      can(capabilityOf(list, entry.provider), "install") &&
+      (entry.provider !== "opencode" || npm),
   );
-  const selected = options.filter((entry) =>
-    chosen.has(targetKey(entry.target)),
-  );
+  const selected = options.filter((entry) => chosen.has(targetKey(entry)));
   const market = marketplaceName(name.trim());
   const sourceNeedsName = Boolean(source.trim()) && !market;
 
@@ -951,7 +960,7 @@ function InstallDialog({
     const outcome = await attempt(() =>
       bridge.call<PluginPreview>("plugin.preview", {
         action: "install",
-        targets: selected.map((entry) => targetParam(entry.target)),
+        targets: selected.map(targetParam),
         name: name.trim(),
         ...(source.trim()
           ? { marketplace: { name: market, source: source.trim() } }
@@ -1083,7 +1092,7 @@ function InstallDialog({
             <legend>Install in</legend>
             {options.length ? (
               options.map((entry) => {
-                const key = targetKey(entry.target);
+                const key = targetKey(entry);
                 return (
                   <label className="check-row" key={key}>
                     <input
@@ -1099,7 +1108,7 @@ function InstallDialog({
                       }
                     />
                     <span>
-                      <strong>{targetLabel(entry.target, profiles)}</strong>
+                      <strong>{targetLabel(entry, profiles)}</strong>
                     </span>
                   </label>
                 );

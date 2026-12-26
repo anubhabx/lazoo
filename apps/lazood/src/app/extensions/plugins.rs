@@ -62,47 +62,81 @@ struct NativeBackup {
 impl App {
     pub(super) async fn plugin_list(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let request: PluginListParams = parse(params)?;
-        let homes = if let Some(target) = request.target {
-            vec![self.extension_home(&target)?]
-        } else {
-            self.extension_homes()?
-        };
+        let before = self.store.extension_state().map_err(store_error)?;
+        let homes = self.extension_homes()?;
+        let available: Vec<_> = homes.iter().map(|h| &h.target).collect();
         let mut targets = Vec::new();
-        for home in homes {
-            let result = match self.extension_executable(home.target.provider) {
-                Ok(executable) => {
-                    if method == "plugin.marketplace.list" {
-                        if plugins::capabilities(home.target.provider)["actions"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|v| v == "marketplace.list"))
-                        {
-                            plugins::marketplaces(&executable, &home)
-                                .await
-                                .map_err(extension_error)
-                                .map(|m| json!({"marketplaces":m}))
-                        } else {
-                            Err(extension_error(ExtensionError::Unsupported(
-                                "marketplace listing unavailable",
-                            )))
-                        }
-                    } else {
-                        plugins::observe(&executable, &home)
-                            .await
-                            .map_err(extension_error)
-                            .map(|o| to_value(&o))
-                    }
-                }
-                Err(error) => Err(error),
-            };
+        for home in &homes {
+            if request.target.as_ref().is_some_and(|t| t != &home.target) {
+                continue;
+            }
+            let result = tokio::time::timeout(std::time::Duration::from_secs(15), self.read_plugins(method, home))
+                .await
+                .unwrap_or_else(|_| Err(RpcError {
+                    code: "LZ-EXTENSION-TIMEOUT".into(),
+                    message: format!("{} did not report its plugins in 15 seconds. Retry or choose another profile.",home.target.provider),
+                    data: None,
+                }));
             targets.push(match result {
                 Ok(observed) => json!({"target":home.target,"observed":observed,"error":null}),
                 Err(error) => json!({"target":home.target,"observed":null,"error":error}),
             });
         }
+        if targets.is_empty() {
+            return Err(invalid_params(
+                "Select a personal harness or an existing profile.",
+            ));
+        }
         let state = self.store.extension_state().map_err(store_error)?;
+        if state.revision != before.revision || state.pending != before.pending {
+            return Err(RpcError {
+                code: "LZ-EXTENSION-STALE".into(),
+                message: "Extensions changed during discovery. Reload plugins.".into(),
+                data: None,
+            });
+        }
         Ok(
-            json!({"revision":state.revision,"targets":targets,"capabilities":ProviderKind::ALL.map(plugins::capabilities),"pending":state.pending}),
+            json!({"revision":state.revision,"availableTargets":available,"targets":targets,"capabilities":ProviderKind::ALL.map(plugins::capabilities),"pending":state.pending}),
         )
+    }
+
+    async fn read_plugins(&self, method: &str, home: &HarnessHome) -> Result<Value, RpcError> {
+        let slot = self
+            .plugin_reads
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| extension_error(ExtensionError::Command))?;
+        let app = self.clone();
+        let provider = home.target.provider;
+        let (_slot, executable) =
+            tokio::task::spawn_blocking(move || (slot, app.extension_executable(provider)))
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "plugin discovery worker stopped");
+                    extension_error(ExtensionError::Command)
+                })?;
+        let executable = executable?;
+        if method == "plugin.marketplace.list" {
+            if plugins::capabilities(home.target.provider)["actions"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "marketplace.list"))
+            {
+                plugins::marketplaces(&executable, home)
+                    .await
+                    .map_err(extension_error)
+                    .map(|m| json!({"marketplaces":m}))
+            } else {
+                Err(extension_error(ExtensionError::Unsupported(
+                    "marketplace listing unavailable",
+                )))
+            }
+        } else {
+            plugins::observe(&executable, home)
+                .await
+                .map_err(extension_error)
+                .map(|o| to_value(&o))
+        }
     }
 
     pub(super) async fn plugin_preview(
@@ -459,4 +493,36 @@ fn restore_native(backup: &NativeBackup) -> Result<(), ExtensionError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazoo_providers::DiscoveryEnvironment;
+    use lazoo_runtime::DataRoot;
+    use lazoo_store::Store;
+
+    #[tokio::test(start_paused = true)]
+    async fn saturated_plugin_discovery_returns_a_target_error_and_keeps_the_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = DataRoot::from_path(temp.path().join("data"));
+        root.ensure().unwrap();
+        let app = App::new_with_provider_environment(
+            Store::open_path(root.state_db()).unwrap(),
+            root,
+            DiscoveryEnvironment::empty().with_config_home(temp.path()),
+        )
+        .unwrap();
+        let slots = u32::try_from(app.plugin_reads.available_permits()).unwrap();
+        let _occupied = app.plugin_reads.acquire_many(slots).await.unwrap();
+        let result = app
+            .plugin_list("plugin.list", json!({"target":{"provider":"codex"}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            result["targets"][0]["error"]["code"],
+            "LZ-EXTENSION-TIMEOUT"
+        );
+        assert!(result["availableTargets"].as_array().unwrap().len() > 1);
+    }
 }

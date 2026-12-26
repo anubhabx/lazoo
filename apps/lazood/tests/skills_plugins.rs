@@ -114,6 +114,24 @@ async fn preview(app: &App, source: &std::path::Path) -> Value {
 }
 
 #[tokio::test]
+async fn targeted_plugin_read_keeps_the_directory_without_probing_other_profiles() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, _) = test_app(&temp);
+    let result = rpc(&app, "plugin.list", json!({"target":{"provider":"codex"}})).await;
+    let results = result["targets"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["target"]["provider"], "codex");
+    assert_eq!(results[0]["error"]["code"], "LZ-EXTENSION-NOT-DETECTED");
+    assert!(
+        result["availableTargets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|target| target["provider"] == "claude-code")
+    );
+}
+
+#[tokio::test]
 async fn skills_preview_install_inventory_and_checked_remove() {
     let temp = tempfile::tempdir().unwrap();
     let source = fixture_skill(&temp, "Hello");
