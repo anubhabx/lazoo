@@ -28,3 +28,11 @@ showed no horizontal overflow in the measured pages, cards, tabs and table
 wrappers. Additional browser fixtures covered long roster and memory values.
 
 [Narrow Memory panel](desktop-2026-12-26/narrow-memory.png)
+
+## Chat archive (#72)
+
+Archived one of two idle chats, restarted the desktop and searched for both a
+matching and a nonmatching title. The restored chat returned to Recents and
+remained there after a second restart.
+
+[Searching the local archive](desktop-2026-12-26/archive.png)

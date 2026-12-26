@@ -576,6 +576,56 @@ kbd,
   font-size: var(--text-meta);
 }
 
+.rail-section__note {
+  margin: 0 8px 4px;
+  color: var(--lz-color-text-disabled);
+  font-size: var(--text-meta);
+}
+
+.rail-archive__search {
+  width: calc(100% - 16px);
+  height: var(--lz-control-h-sm);
+  margin: 0 8px 4px;
+  font-size: var(--lz-text-sm);
+}
+
+.rail-conversation {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.rail-conversation > .rail-row {
+  flex: 1;
+  padding-right: 30px;
+}
+
+.rail-conversation__menu {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+
+.rail-conversation__menu .menu {
+  min-width: 0;
+  width: min(184px, calc(var(--rail) - 40px));
+}
+
+.rail-conversation__menu .menu__item {
+  height: auto;
+  min-height: 28px;
+  padding-block: var(--lz-space-04);
+  white-space: normal;
+  text-align: left;
+}
+
+.rail-conversation:hover .rail-conversation__menu,
+.rail-conversation:focus-within .rail-conversation__menu {
+  opacity: 1;
+}
+
 .rail-project__row {
   position: relative;
 }
