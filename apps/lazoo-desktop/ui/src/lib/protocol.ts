@@ -940,6 +940,8 @@ export interface PluginCapability {
 
 export interface PluginListResult {
   revision: number;
+  /** Includes profiles outside the selected read, for the switcher and install dialog. */
+  availableTargets?: ExtensionTarget[];
   targets: PluginTargetState[];
   capabilities: PluginCapability[];
   pending: ExtensionPending | null;

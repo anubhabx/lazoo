@@ -1,0 +1,3 @@
+kind: Fixed
+body: The Plugins page loads only the selected profile. If discovery times out, you can retry or switch profiles. [#70](https://github.com/anubhabx/lazoo/issues/70)
+time: 2026-12-26T02:06:55.8852329+05:30

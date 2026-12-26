@@ -47,6 +47,11 @@ impl App {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
+        if matches!(method, "plugin.list" | "plugin.marketplace.list") {
+            // Read-only probes fence their snapshot by revision. A hung executable
+            // must not occupy the mutation gate or stall another profile.
+            return self.plugin_list(method, params).await;
+        }
         let mut service = self.extensions.clone().lock_owned().await;
         self.expire_skill_staging(&service)?;
         // The cap bounds both memory and disk. Expired previews are removed only from owned UUID staging paths.
@@ -93,7 +98,6 @@ impl App {
             | "skill.remove" | "skill.adopt" => {
                 self.skill_mutate(method, params, &mut service).await
             }
-            "plugin.list" | "plugin.marketplace.list" => self.plugin_list(method, params).await,
             "plugin.preview" => self.plugin_preview(params, &mut service).await,
             "plugin.install"
             | "plugin.uninstall"
@@ -181,10 +185,9 @@ impl App {
 
     fn extension_executable(&self, provider: ProviderKind) -> Result<PathBuf, RpcError> {
         self.providers
-            .discover(&self.provider_environment)
+            .discover_provider(provider, &self.provider_environment)
             .into_iter()
-            .find(|d| d.provider == provider)
-            .and_then(|d| d.candidate)
+            .next()
             .map(|c| c.path)
             .ok_or_else(|| RpcError {
                 code: "LZ-EXTENSION-NOT-DETECTED".into(),

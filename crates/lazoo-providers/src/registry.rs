@@ -109,7 +109,8 @@ impl ProviderRegistry {
         }
     }
 
-    fn discover_provider(
+    #[must_use]
+    pub fn discover_provider(
         &self,
         provider: ProviderKind,
         environment: &DiscoveryEnvironment,

@@ -11,3 +11,12 @@ and 820 unique names. The desktop listed all 820. Filtering for the final name
 returned one result. The normal 1 MiB frame limit remained in force.
 
 [Skills with an inventory larger than one frame](desktop-2026-12-26/skills-inventory.png)
+
+## Plugin reads (#70)
+
+A Codex fixture waited 60 seconds on the plugin list command. A concurrent
+Claude Code profile returned its plugin in 294 ms. The Codex read returned
+`LZ-EXTENSION-TIMEOUT` after 15.139 seconds. In the desktop, the error and
+Retry appeared together. After the fixture recovered, Retry showed the plugin.
+
+[Selected plugin profile](desktop-2026-12-26/plugin-profile.png)

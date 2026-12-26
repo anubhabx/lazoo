@@ -17,7 +17,7 @@ The name is a blend of **lazy** and **zoo**: wake the right agent when work arri
 - Every agent runs in its own genuine native TUI. Lazoo does not replace or flatten each harness's own configuration, login or terminal.
 - Approval requests and anything else that needs you land in an Inbox. Authority is set per task, and `ask` is the default.
 - Several accounts per provider are supported, with isolated native profiles and per-provider routing policies. See [docs/ACCOUNT-ROUTING.md](docs/ACCOUNT-ROUTING.md).
-- Skills and plugins can be installed once and shared with the harnesses you pick (Settings, then Skills and Plugins).
+- In Settings, share skills with selected harnesses and manage plugins for each profile. You can switch profiles or retry a slow read.
 - Voice mode lets you dictate into the conversation, hear replies read aloud, or use a global push-to-talk hotkey. Speech to text runs on your computer by default.
 - Workflows (preview) chain a schedule, agents, conditions and notices on a node canvas for work that repeats. Schedules fire only while the Lazoo window is open, and the feature will stay a work in progress for a while.
 - Everything is local: a per-user daemon, a SQLite store and a named-pipe API. There is no Lazoo cloud service and no network listener by default.

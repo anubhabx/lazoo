@@ -1571,6 +1571,68 @@ describe("Library skills in shared folders", () => {
 });
 
 describe("Plugins page", () => {
+  test("an unanswered profile never holds up another tab or replaces its result", async () => {
+    const bridge = pluginBridge();
+    let finish!: (result: ReturnType<typeof pluginList>) => void;
+    const slow = new Promise<ReturnType<typeof pluginList>>((resolve) => {
+      finish = resolve;
+    });
+    const user = userEvent.setup();
+    bridge.on("plugin.list", (params: unknown) => {
+      const { target } = params as { target: { provider: string } };
+      if (target.provider === "claude-code") return slow;
+      const { targets } = pluginList();
+      return pluginList({
+        availableTargets: targets.map((entry) => entry.target),
+        targets: targets.filter(
+          (entry) =>
+            entry.target.provider === target.provider &&
+            !entry.target.accountId,
+        ),
+      });
+    });
+    mount(bridge, "plugins");
+    await screen.findByText(/Reading plugins for Claude Code/);
+    await user.click(screen.getByRole("tab", { name: /Codex/ }));
+    await screen.findByText("notes");
+    finish(
+      pluginList({
+        targets: pluginList().targets.filter(
+          (entry) => entry.target.provider === "claude-code",
+        ),
+      }),
+    );
+    await screen.findByLabelText("Profile");
+    expect(screen.queryByText("superpowers")).toBeNull();
+    expect(bridge.callsTo("plugin.list")).toEqual([
+      { target: { provider: "claude-code" } },
+      { target: { provider: "codex" } },
+    ]);
+  });
+
+  test("a failed plugin read can be retried without leaving the page", async () => {
+    const bridge = pluginBridge();
+    bridge.fail("plugin.list", {
+      code: "LZ-EXTENSION-TIMEOUT",
+      message: "Discovery timed out.",
+    });
+    const user = userEvent.setup();
+    mount(bridge, "plugins");
+    const status = await screen.findByRole("region", {
+      name: "Harness status",
+    });
+    expect(within(status).getByRole("alert")).toHaveTextContent(
+      "Discovery timed out.",
+    );
+    const retry = within(status).getByRole("button", {
+      name: "Retry loading plugins",
+    });
+    bridge.on("plugin.list", () => pluginList());
+    await user.click(retry);
+    await screen.findByRole("list", { name: "Installed plugins" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   test("shows each harness's capability, and a Switch only where it can toggle", async () => {
     const bridge = pluginBridge();
     const user = userEvent.setup();
@@ -1623,9 +1685,15 @@ describe("Plugins page", () => {
     expect(
       await screen.findByText("Antigravity was not detected on this computer."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    const status = within(
+      screen.getByRole("region", { name: "Harness status" }),
+    );
+    expect(status.getByRole("alert")).toHaveTextContent(
       "LZ-EXTENSION-NOT-DETECTED",
     );
+    expect(
+      status.getByRole("button", { name: "Retry loading plugins" }),
+    ).toBeInTheDocument();
 
     const results = await axe.run(container, {
       runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },
