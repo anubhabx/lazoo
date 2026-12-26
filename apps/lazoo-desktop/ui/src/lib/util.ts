@@ -166,11 +166,14 @@ export function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
-export function writeStorage(key: string, value: unknown) {
+export function writeStorage(key: string, value: unknown): boolean {
   try {
-    globalThis.localStorage?.setItem(key, JSON.stringify(value));
+    if (!globalThis.localStorage) return false;
+    globalThis.localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     // Storage is a convenience, never a requirement.
+    return false;
   }
 }
 

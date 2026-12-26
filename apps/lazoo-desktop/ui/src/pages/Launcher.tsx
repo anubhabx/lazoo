@@ -16,6 +16,7 @@ import {
   StatusWord,
   Empty,
 } from "../components/primitives";
+import { canArchiveChat } from "../lib/store";
 import { useAppState, useStore } from "../lib/context";
 import type { AuthorityMode, LeadCandidate } from "../lib/protocol";
 import {
@@ -129,7 +130,11 @@ export function LauncherPage() {
   }
 
   const recent = space
-    ? (state.conversations?.conversations ?? []).slice(0, 6)
+    ? (state.conversations?.conversations ?? [])
+        .filter(
+          (row) => !state.archivedChatTitles[row.id] || !canArchiveChat(row),
+        )
+        .slice(0, 6)
     : [];
   const ready = Boolean(text.trim()) && Boolean(selected?.startable);
   // A blocked Start says this, which the recovery actions below already say.
@@ -380,7 +385,7 @@ export function LauncherPage() {
             </header>
             <Empty
               compact
-              title="No conversations yet"
+              title="No recent conversations"
               detail="Describe the work above; the conversation is listed here."
             />
           </section>

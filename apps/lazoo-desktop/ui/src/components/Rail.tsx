@@ -1,5 +1,7 @@
 import {
+  Archive,
   ChevronRight,
+  Ellipsis,
   FolderPlus,
   Inbox,
   PanelLeft,
@@ -12,6 +14,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 import { useAppState, useStore } from "../lib/context";
 import type { ConversationRow, ProjectRecord } from "../lib/protocol";
+import { canArchiveChat } from "../lib/store";
 import { relativeTime } from "../lib/util";
 import { FolderField } from "./FolderField";
 import {
@@ -21,6 +24,7 @@ import {
   Dot,
   Field,
   Kbd,
+  Menu,
   ProjectGlyph,
 } from "./primitives";
 import { LogoMark } from "./Logo";
@@ -69,14 +73,33 @@ export function Rail() {
   const state = useAppState();
   const route = state.route;
   const [adding, setAdding] = useState(false);
+  const [archiveSearch, setArchiveSearch] = useState("");
+  const archived = state.archivedChatTitles;
   const unresolved = state.inboxCounts?.unresolved ?? 0;
-  const home = state.spaceConversations.home ?? [];
+  const home = (state.spaceConversations.home ?? []).filter(
+    (row) => !archived[row.id] || !canArchiveChat(row),
+  );
   const homeLoaded = "home" in state.spaceConversations;
   const onLauncher = route.kind === "launcher";
   // The mark's cursor blinks while any conversation the sidebar knows is active.
   const working = Object.values(state.spaceConversations).some((rows) =>
     rows.some((row) => row.marker === "active"),
   );
+  const liveRows = new Map(
+    Object.values(state.spaceConversations)
+      .flat()
+      .map((row) => [row.id, row] as const),
+  );
+  const archivedChats = Object.keys(archived)
+    .map((id) => ({ id, row: liveRows.get(id) }))
+    .filter(({ row }) => !row || canArchiveChat(row))
+    .map(({ id, row }) => ({
+      id,
+      title: row?.title ?? archived[id]!,
+    }))
+    .filter((chat) =>
+      chat.title.toLowerCase().includes(archiveSearch.toLowerCase()),
+    );
 
   return (
     <aside className="rail" aria-label="Spaces and conversations">
@@ -157,7 +180,11 @@ export function Rail() {
               </Button>
             </div>
             {state.projects.map((project) => (
-              <ProjectEntry key={project.id} project={project} />
+              <ProjectEntry
+                key={project.id}
+                project={project}
+                archived={archived}
+              />
             ))}
             {state.projects.length === 0 ? (
               <button
@@ -183,7 +210,41 @@ export function Rail() {
               ))}
             </div>
             {homeLoaded && home.length === 0 ? (
-              <p className="rail-section__empty">No conversations yet</p>
+              <p className="rail-section__empty">
+                {state.spaceConversations.home?.length
+                  ? "No recent conversations"
+                  : "No conversations yet"}
+              </p>
+            ) : null}
+          </section>
+
+          <section className="rail-section" aria-label="Archived chats">
+            <div className="rail-section__head">
+              <span>Archived</span>
+            </div>
+            <p className="rail-section__note">Archived on this device</p>
+            {Object.keys(archived).length > 0 ? (
+              <input
+                className="input rail-archive__search"
+                type="search"
+                aria-label="Search archived chats"
+                placeholder="Search archived chats"
+                value={archiveSearch}
+                onChange={(event) => setArchiveSearch(event.target.value)}
+              />
+            ) : null}
+            <div role="list" aria-label="Archived conversation history">
+              {archivedChats.map((chat) => (
+                <ArchivedConversationEntry key={chat.id} chat={chat} />
+              ))}
+            </div>
+            {Object.keys(archived).length === 0 ? (
+              <p className="rail-section__empty">
+                No archived chats on this device
+              </p>
+            ) : null}
+            {Object.keys(archived).length > 0 && archivedChats.length === 0 ? (
+              <p className="rail-section__empty">No archived chats match</p>
             ) : null}
           </section>
         </div>
@@ -266,17 +327,27 @@ function Connection() {
   );
 }
 
-function ProjectEntry({ project }: { project: ProjectRecord }) {
+function ProjectEntry({
+  project,
+  archived,
+}: {
+  project: ProjectRecord;
+  archived: Record<string, string>;
+}) {
   const store = useStore();
   const state = useAppState();
   const route = state.route;
   const expanded = Boolean(state.expandedProjects[project.id]);
-  const rows = state.spaceConversations[project.id] ?? [];
+  const history = state.spaceConversations[project.id];
+  const rows = (history ?? []).filter(
+    (row) => !archived[row.id] || !canArchiveChat(row),
+  );
   const needsYou = rows.filter(
     (row) => row.marker === "needs-attention",
   ).length;
   const current = route.kind === "launcher" && state.spaceId === project.id;
-  const preview = rows.slice(0, PROJECT_PREVIEW);
+  const [showAll, setShowAll] = useState(false);
+  const preview = showAll ? rows : rows.slice(0, PROJECT_PREVIEW);
 
   return (
     <div className="rail-project" data-expanded={expanded}>
@@ -319,14 +390,16 @@ function ProjectEntry({ project }: { project: ProjectRecord }) {
           {preview.map((row) => (
             <ConversationEntry key={row.id} row={row} nested />
           ))}
-          {rows.length === 0 && project.id in state.spaceConversations ? (
+          {rows.length === 0 && history ? (
             <button
               type="button"
               className="rail-row rail-row--nested rail-row--hint"
               onClick={() => store.selectSpace(project.id)}
             >
               <span className="rail-row__label">
-                Start the first conversation
+                {history.length
+                  ? "Start a conversation"
+                  : "Start the first conversation"}
               </span>
             </button>
           ) : null}
@@ -334,9 +407,12 @@ function ProjectEntry({ project }: { project: ProjectRecord }) {
             <button
               type="button"
               className="rail-row rail-row--nested rail-row--hint"
-              onClick={() => store.selectSpace(project.id)}
+              aria-expanded={showAll}
+              onClick={() => setShowAll(!showAll)}
             >
-              <span className="rail-row__label">Show all {rows.length}</span>
+              <span className="rail-row__label">
+                {showAll ? "Show fewer" : `Show all ${rows.length}`}
+              </span>
             </button>
           ) : null}
         </div>
@@ -358,7 +434,7 @@ function ConversationEntry({
   const marker = markerTone(row, state.seen);
   const selected = route.kind === "conversation" && route.id === row.id;
   return (
-    <div role="listitem">
+    <div className="rail-conversation" role="listitem">
       <button
         type="button"
         className={`rail-row rail-row--conv ${nested ? "rail-row--nested" : ""} ${marker ? "rail-row--strong" : ""}`.trim()}
@@ -381,6 +457,67 @@ function ConversationEntry({
           <span className="rail-row__time">{relativeTime(row.updatedAt)}</span>
         </span>
       </button>
+      <span className="rail-conversation__menu">
+        <Menu
+          label={`Chat actions for ${row.title}`}
+          items={[
+            !canArchiveChat(row)
+              ? {
+                  label:
+                    row.marker === "active"
+                      ? "Archive unavailable while working"
+                      : "Archive unavailable while waiting for you",
+                  disabled: true,
+                  onSelect: () => {},
+                }
+              : {
+                  label: "Archive",
+                  onSelect: () => store.archiveConversation(row),
+                },
+          ]}
+        >
+          <Ellipsis size={15} aria-hidden="true" />
+        </Menu>
+      </span>
+    </div>
+  );
+}
+
+function ArchivedConversationEntry({
+  chat,
+}: {
+  chat: { id: string; title: string };
+}) {
+  const store = useStore();
+  const { route } = useAppState();
+  const selected = route.kind === "conversation" && route.id === chat.id;
+  return (
+    <div className="rail-conversation" role="listitem">
+      <button
+        type="button"
+        className="rail-row rail-row--conv"
+        aria-current={selected ? "page" : undefined}
+        aria-label={`${chat.title}, Archived on this device`}
+        onClick={() => store.openConversation(chat.id)}
+      >
+        <span className="rail-row__icon">
+          <Archive size={15} aria-hidden="true" />
+        </span>
+        <span className="rail-row__label">{chat.title}</span>
+      </button>
+      <span className="rail-conversation__menu">
+        <Menu
+          label={`Chat actions for ${chat.title}`}
+          items={[
+            {
+              label: "Restore",
+              onSelect: () => store.restoreConversation(chat.id),
+            },
+          ]}
+        >
+          <Ellipsis size={15} aria-hidden="true" />
+        </Menu>
+      </span>
     </div>
   );
 }

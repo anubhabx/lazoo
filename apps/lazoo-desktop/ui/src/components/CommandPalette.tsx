@@ -21,6 +21,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAppState, useStore } from "../lib/context";
+import { canArchiveChat } from "../lib/store";
 import { useVoice, useVoiceState } from "../lib/voice/context";
 import { useOptionalWorkflowsState } from "../lib/workflows/context";
 import { Kbd, ProjectGlyph } from "./primitives";
@@ -216,14 +217,37 @@ export function CommandPalette() {
         run: () => voice.stopSpeaking(),
       });
     }
+    const conversations = new Map(
+      Object.values(state.spaceConversations)
+        .flat()
+        .map((row) => [row.id, row] as const),
+    );
     for (const row of state.conversations?.conversations ?? []) {
+      conversations.set(row.id, row);
+    }
+    for (const [id, row] of conversations) {
+      const archived =
+        Boolean(state.archivedChatTitles[id]) && canArchiveChat(row);
       list.push({
-        id: `conv-${row.id}`,
+        id: `conv-${id}`,
         group: "Conversations",
-        label: row.title,
-        hint: row.leadName ?? undefined,
+        label: archived ? `${row.title} (Archived)` : row.title,
+        hint: archived ? "archived" : (row.leadName ?? undefined),
+        keywords: archived ? "archived" : undefined,
         icon: <MessageSquare size={14} aria-hidden="true" />,
-        run: () => store.openConversation(row.id),
+        run: () => store.openConversation(id),
+      });
+    }
+    for (const id of Object.keys(state.archivedChatTitles)) {
+      if (conversations.has(id)) continue;
+      list.push({
+        id: `conv-${id}`,
+        group: "Conversations",
+        label: `${state.archivedChatTitles[id]} (Archived)`,
+        hint: "archived",
+        keywords: `${id} archived`,
+        icon: <MessageSquare size={14} aria-hidden="true" />,
+        run: () => store.openConversation(id),
       });
     }
     const conversation = state.conversation;

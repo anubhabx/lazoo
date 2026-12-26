@@ -1,0 +1,3 @@
+kind: Added
+body: Archive, search and restore chats on this device without deleting their history. Active chats and pending decisions stay visible. [#72](https://github.com/anubhabx/lazoo/issues/72)
+time: 2026-12-26T02:06:55.9776417+05:30

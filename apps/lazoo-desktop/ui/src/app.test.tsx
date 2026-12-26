@@ -683,6 +683,391 @@ describe("projects in the sidebar", () => {
   });
 });
 
+describe("archived chats", () => {
+  test("only calls a project's next chat its first when there is no history", async () => {
+    const bridge = scripted();
+    bridge.on("workspace.conversations", (params: unknown) => ({
+      ...conversations([]),
+      projectId: (params as { projectId: string | null }).projectId,
+    }));
+    const user = userEvent.setup();
+    mount(bridge);
+    const projects = await screen.findByRole("region", { name: "Projects" });
+    await user.click(
+      await within(projects).findByRole("button", {
+        name: "Expand Desktop acceptance",
+      }),
+    );
+    expect(
+      await within(projects).findByText("Start the first conversation"),
+    ).toBeInTheDocument();
+  });
+
+  test("removes an archived project chat from both recent lists", async () => {
+    const bridge = scripted();
+    bridge.on("workspace.conversations", (params: unknown) => {
+      const { projectId } = params as { projectId: string | null };
+      return projectId
+        ? {
+            ...conversations([
+              { ...conversations().conversations[0]!, marker: "completed" },
+            ]),
+            projectId,
+          }
+        : conversations([]);
+    });
+    bridge.on("workspace.launcher", (params: unknown) =>
+      launcher({
+        project: (params as { projectId: string | null }).projectId
+          ? project()
+          : null,
+      }),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    const projects = await screen.findByRole("region", { name: "Projects" });
+    await user.click(
+      await within(projects).findByRole("button", {
+        name: "Desktop acceptance",
+      }),
+    );
+    const recent = await screen.findByRole("region", {
+      name: "Recent conversations",
+    });
+    expect(
+      await within(recent).findByText("fix flaky daemon test"),
+    ).toBeInTheDocument();
+    await user.click(
+      await within(projects).findByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(
+      within(projects).getByText("Start a conversation"),
+    ).toBeInTheDocument();
+    expect(
+      within(projects).queryByText("fix flaky daemon test"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole("region", { name: "Recent conversations" }),
+      ).queryByText("fix flaky daemon test"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("expands the project preview to manage a chat beyond the first five", async () => {
+    const bridge = scripted();
+    const rows = Array.from({ length: 7 }, (_, i) => ({
+      ...conversations().conversations[0]!,
+      id: `33333333-3333-4333-8333-33333333339${i}`,
+      title: `Project chat ${i + 1}`,
+      marker: "completed" as const,
+    }));
+    bridge.on("workspace.conversations", (params: unknown) => {
+      const { projectId } = params as { projectId: string | null };
+      return projectId
+        ? { ...conversations(rows), projectId }
+        : conversations([]);
+    });
+    const user = userEvent.setup();
+    mount(bridge);
+    const projects = await screen.findByRole("region", { name: "Projects" });
+    await user.click(
+      await within(projects).findByRole("button", {
+        name: "Expand Desktop acceptance",
+      }),
+    );
+    await user.click(
+      await within(projects).findByRole("button", { name: "Show all 7" }),
+    );
+    await user.click(
+      within(projects).getByRole("button", {
+        name: "Chat actions for Project chat 7",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(
+      within(projects).queryByText("Project chat 7"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Archived chats" })).getByText(
+        "Project chat 7",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("states when no chats are archived on this device", async () => {
+    const bridge = scripted();
+    mount(bridge);
+    const archived = await screen.findByRole("region", {
+      name: "Archived chats",
+    });
+    expect(
+      within(archived).getByText("No archived chats on this device"),
+    ).toBeInTheDocument();
+  });
+
+  test("archives a chat locally and restores it after a restart", async () => {
+    const bridge = scripted();
+    bridge.on(
+      "workspace.conversations",
+      conversations([
+        { ...conversations().conversations[0]!, marker: "completed" },
+      ]),
+    );
+    const user = userEvent.setup();
+    const first = mount(bridge);
+    const recents = await screen.findByRole("region", { name: "Recents" });
+    await user.click(
+      await within(recents).findByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(
+      within(recents).queryByText("fix flaky daemon test"),
+    ).not.toBeInTheDocument();
+    expect(localStorage.getItem("lazoo.archived-chats.v1")).toBe(
+      JSON.stringify({ [CONVERSATION_ID]: "fix flaky daemon test" }),
+    );
+    first.unmount();
+
+    const { store } = mount(bridge);
+    const archived = await screen.findByRole("region", {
+      name: "Archived chats",
+    });
+    const archivedChat = within(archived).getByRole("button", {
+      name: "fix flaky daemon test, Archived on this device",
+    });
+    await user.click(archivedChat);
+    expect(store.getSnapshot().route).toMatchObject({
+      kind: "conversation",
+      id: CONVERSATION_ID,
+    });
+    expect(archivedChat).toHaveAttribute("aria-current", "page");
+    await user.click(
+      within(archived).getByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Restore" }));
+    expect(
+      within(archived).queryByText("fix flaky daemon test"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Recents" })).getByText(
+        "fix flaky daemon test",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("filters archived chats by their title", async () => {
+    const bridge = scripted();
+    bridge.on(
+      "workspace.conversations",
+      conversations([
+        {
+          ...conversations().conversations[0]!,
+          title: "first chat",
+          marker: "completed",
+        },
+        {
+          ...conversations().conversations[0]!,
+          id: "33333333-3333-4333-8333-333333333399",
+          title: "second chat",
+          marker: "completed",
+        },
+      ]),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    const recents = await screen.findByRole("region", { name: "Recents" });
+    for (const title of ["first chat", "second chat"]) {
+      await user.click(
+        await within(recents).findByRole("button", {
+          name: `Chat actions for ${title}`,
+        }),
+      );
+      await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    }
+    const archived = screen.getByRole("region", { name: "Archived chats" });
+    await user.type(
+      within(archived).getByRole("searchbox", {
+        name: "Search archived chats",
+      }),
+      "second",
+    );
+    expect(within(archived).getByText("second chat")).toBeInTheDocument();
+    expect(within(archived).queryByText("first chat")).not.toBeInTheDocument();
+  });
+
+  test("warns when the archive preference cannot be saved", async () => {
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("storage is full");
+      });
+    const bridge = scripted();
+    bridge.on(
+      "workspace.conversations",
+      conversations([
+        { ...conversations().conversations[0]!, marker: "completed" },
+      ]),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    const recents = await screen.findByRole("region", { name: "Recents" });
+    await user.click(
+      await within(recents).findByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(
+      await screen.findByText("Archive preference was not saved"),
+    ).toBeInTheDocument();
+    setItem.mockRestore();
+  });
+
+  test("keeps a working chat in Recents instead of archiving it", async () => {
+    const bridge = scripted();
+    const user = userEvent.setup();
+    mount(bridge);
+    const recents = await screen.findByRole("region", { name: "Recents" });
+    await user.click(
+      await within(recents).findByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    expect(
+      screen.getByRole("menuitem", {
+        name: "Archive unavailable while working",
+      }),
+    ).toBeDisabled();
+    expect(
+      within(recents).getByText("fix flaky daemon test"),
+    ).toBeInTheDocument();
+  });
+
+  test("keeps archived conversations that need a decision visible", async () => {
+    localStorage.setItem(
+      "lazoo.archived-chats.v1",
+      JSON.stringify({ [CONVERSATION_ID]: "fix flaky daemon test" }),
+    );
+    const bridge = scripted();
+    bridge.on(
+      "workspace.conversations",
+      conversations([
+        { ...conversations().conversations[0]!, marker: "needs-attention" },
+      ]),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    const recents = await screen.findByRole("region", { name: "Recents" });
+    await user.click(
+      await within(recents).findByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    expect(
+      screen.getByRole("menuitem", {
+        name: "Archive unavailable while waiting for you",
+      }),
+    ).toBeDisabled();
+  });
+
+  test("uses a live title for archived-chat search after a rename", async () => {
+    const bridge = scripted();
+    bridge.on(
+      "workspace.conversations",
+      conversations([
+        { ...conversations().conversations[0]!, marker: "completed" },
+      ]),
+    );
+    const user = userEvent.setup();
+    const { store } = mount(bridge);
+    const recents = await screen.findByRole("region", { name: "Recents" });
+    await user.click(
+      await within(recents).findByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    bridge.on(
+      "workspace.conversations",
+      conversations([
+        {
+          ...conversations().conversations[0]!,
+          marker: "completed",
+          title: "renamed chat",
+        },
+      ]),
+    );
+    await store.refresh("conversations");
+    const archived = screen.getByRole("region", { name: "Archived chats" });
+    await user.type(
+      within(archived).getByRole("searchbox", {
+        name: "Search archived chats",
+      }),
+      "renamed",
+    );
+    expect(within(archived).getByText("renamed chat")).toBeInTheDocument();
+    expect(
+      within(archived).queryByText("fix flaky daemon test"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("labels archived chats in command search", async () => {
+    const bridge = scripted();
+    bridge.on(
+      "workspace.conversations",
+      conversations([
+        { ...conversations().conversations[0]!, marker: "completed" },
+      ]),
+    );
+    const user = userEvent.setup();
+    mount(bridge);
+    const recents = await screen.findByRole("region", { name: "Recents" });
+    await user.click(
+      await within(recents).findByRole("button", {
+        name: "Chat actions for fix flaky daemon test",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    await user.keyboard("{Control>}k{/Control}");
+    const search = await screen.findByLabelText("Search commands");
+    await user.type(search, "flaky");
+    expect(
+      screen.getByRole("option", {
+        name: /fix flaky daemon test.*archived/i,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  test("restores an archived chat whose row is outside the loaded page", async () => {
+    const archivedId = "33333333-3333-4333-8333-333333333399";
+    localStorage.setItem(
+      "lazoo.archived-chats.v1",
+      JSON.stringify({ [archivedId]: "Older project design" }),
+    );
+    const bridge = scripted();
+    const user = userEvent.setup();
+    mount(bridge);
+    const archived = await screen.findByRole("region", {
+      name: "Archived chats",
+    });
+    await user.type(within(archived).getByRole("searchbox"), "older project");
+    await user.click(
+      within(archived).getByRole("button", {
+        name: "Chat actions for Older project design",
+      }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Restore" }));
+    expect(localStorage.getItem("lazoo.archived-chats.v1")).toBe("{}");
+  });
+});
+
 describe("first-run setup", () => {
   function withHarnesses(bridge: FakeBridge) {
     bridge.on("provider.list", [

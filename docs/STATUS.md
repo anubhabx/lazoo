@@ -8,6 +8,8 @@ The name is a deliberately silly blend of **lazy** and **zoo**: wake the right e
 
 ## Status
 
+Use the chat menu to archive a conversation on this device. Search Archived to reopen or restore it. Lazoo stores the ID and last known title in the WebView profile. Clearing the profile clears the archive preference. Active work and pending decisions stay visible.
+
 **Install:** `scripts/build-installer.ps1` builds a per-user Windows installer (no administrator
 rights) that puts `lazoo-desktop.exe` (Start menu: Lazoo) and its service binaries in `%LOCALAPPDATA%\Programs\Lazoo`; data
 stays in `%LOCALAPPDATA%\Lazoo`. Opening the app starts its local service.

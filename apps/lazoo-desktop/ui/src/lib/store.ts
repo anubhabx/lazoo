@@ -66,6 +66,8 @@ export interface AppState {
   conversations: WorkspaceConversationsResult | null;
   /** Sidebar lists: Home (`"home"`) and every expanded project, newest first. */
   spaceConversations: Record<string, ConversationRow[]>;
+  /** Last known titles keep archived chats searchable outside the loaded pages. */
+  archivedChatTitles: Record<Uuid, string>;
   /** Projects open in the sidebar, remembered across launches. */
   expandedProjects: Record<Uuid, boolean>;
   sidebarCollapsed: boolean;
@@ -133,6 +135,7 @@ const EXPANDED_KEY = "lazoo.expanded-projects";
 const SIDEBAR_KEY = "lazoo.sidebar-collapsed";
 /** The conversation on screen, to open it again after a restart. */
 const OPEN_KEY = "lazoo.open-conversation";
+const ARCHIVED_CHATS_KEY = "lazoo.archived-chats.v1";
 /** `offered` once the setup dialog has been shown; it opens by itself only once. */
 export const SETUP_KEY = "lazoo.setup";
 const PENDING_KEY = "lazoo.pending-keys";
@@ -185,6 +188,20 @@ export function modelsForEvent(eventType: string): Model[] {
   return [...models];
 }
 
+export function canArchiveChat(row: ConversationRow): boolean {
+  return row.marker !== "active" && row.marker !== "needs-attention";
+}
+
+function readArchivedChatTitles(): Record<Uuid, string> {
+  const stored = readStorage<unknown>(ARCHIVED_CHATS_KEY, {});
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+  const titles: Record<Uuid, string> = {};
+  for (const [id, title] of Object.entries(stored)) {
+    if (typeof title === "string" && title) titles[id] = title;
+  }
+  return titles;
+}
+
 function initialState(): AppState {
   return {
     connection: "connecting",
@@ -195,6 +212,7 @@ function initialState(): AppState {
     route: { kind: "launcher" },
     conversations: null,
     spaceConversations: {},
+    archivedChatTitles: readArchivedChatTitles(),
     expandedProjects: readStorage<Record<Uuid, boolean>>(EXPANDED_KEY, {}),
     sidebarCollapsed: readStorage<boolean>(SIDEBAR_KEY, false),
     launcher: null,
@@ -479,6 +497,17 @@ export class Store {
               lists[result.projectId ?? "home"] = result.conversations;
           }
           this.set({ spaceConversations: lists });
+          const titles = this.state.archivedChatTitles;
+          let updated: Record<Uuid, string> | undefined;
+          for (const result of results) {
+            for (const row of result?.conversations ?? []) {
+              if (titles[row.id] && titles[row.id] !== row.title) {
+                updated ??= { ...titles };
+                updated[row.id] = row.title;
+              }
+            }
+          }
+          if (updated) this.saveArchivedChatTitles(updated);
           const conversations = results.at(-1);
           if (conversations && conversations.projectId === this.state.spaceId) {
             this.marks.set("conversations", conversations.eventHighWater);
@@ -707,6 +736,34 @@ export class Store {
     writeStorage(EXPANDED_KEY, expandedProjects);
     this.set({ expandedProjects });
     if (expanded) void this.refresh("conversations");
+  }
+
+  archiveConversation(row: ConversationRow) {
+    if (!canArchiveChat(row)) return;
+    const { id, title } = row;
+    if (this.state.archivedChatTitles[id]) return;
+    this.saveArchivedChatTitles({
+      ...this.state.archivedChatTitles,
+      [id]: title,
+    });
+  }
+
+  restoreConversation(id: Uuid) {
+    if (!this.state.archivedChatTitles[id]) return;
+    const archivedChatTitles = { ...this.state.archivedChatTitles };
+    delete archivedChatTitles[id];
+    this.saveArchivedChatTitles(archivedChatTitles);
+  }
+
+  private saveArchivedChatTitles(archivedChatTitles: Record<Uuid, string>) {
+    this.set({ archivedChatTitles });
+    if (!writeStorage(ARCHIVED_CHATS_KEY, archivedChatTitles)) {
+      this.toast({
+        tone: "error",
+        title: "Archive preference was not saved",
+        detail: "This change may be lost when you restart the app.",
+      });
+    }
   }
 
   toggleSidebar(collapsed?: boolean) {
