@@ -123,6 +123,26 @@ async function openAddDialog(user: ReturnType<typeof userEvent.setup>) {
 beforeEach(() => localStorage.clear());
 
 describe("Skills page", () => {
+  test("retries a failed inventory with paging enabled", async () => {
+    const bridge = skillBridge();
+    bridge.on("skill.list", () => {
+      throw { code: "LZ-EXTENSION-IO", message: "Inventory interrupted." };
+    });
+    const user = userEvent.setup();
+    mount(bridge, "skills");
+    const retry = await screen.findByRole("button", {
+      name: "Retry loading skills",
+    });
+    bridge.on("skill.list", () => skillList());
+    await user.click(retry);
+    await screen.findByRole("list", { name: "Library skills" });
+    expect(bridge.callsTo("skill.list")).toEqual([
+      { paged: true },
+      { paged: true },
+    ]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   test("a skill brought in from this computer has no update and removing it says it is the only copy", async () => {
     const user = userEvent.setup();
     const bridge = skillBridge();

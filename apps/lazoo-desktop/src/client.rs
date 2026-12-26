@@ -331,7 +331,7 @@ async fn call_inner(
     with_deadline(kind.deadline(), async {
         let mut connection = connect(installation).await?;
         connection.send_json(&request).await?;
-        let response = connection.receive_json().await?;
+        let response = connection.receive_response(&request).await?;
         parse_response(response, &request_id)
     })
     .await

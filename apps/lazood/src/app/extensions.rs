@@ -47,7 +47,7 @@ impl App {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let mut service = self.extensions.lock().await;
+        let mut service = self.extensions.clone().lock_owned().await;
         self.expire_skill_staging(&service)?;
         // The cap bounds both memory and disk. Expired previews are removed only from owned UUID staging paths.
         let expired: Vec<_> = service
@@ -70,7 +70,22 @@ impl App {
         match method {
             "skill.list" => {
                 super::require_empty_params(&params, method)?;
-                self.skill_list()
+                // A folder scan hashes files. Keep its mutation fence if the caller disconnects,
+                // but leave the async executor free to service other requests.
+                let app = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _scan_guard = service;
+                    app.skill_list()
+                })
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "skill inventory worker stopped");
+                    RpcError {
+                        code: "LZ-EXTENSION-IO".into(),
+                        message: "Skill inventory stopped. Reload Skills to try again.".into(),
+                        data: None,
+                    }
+                })?
             }
             "skill.source.preview" => self.skill_source_preview(params, &mut service).await,
             "skill.update.preview" => self.skill_update_preview(params, &mut service).await,

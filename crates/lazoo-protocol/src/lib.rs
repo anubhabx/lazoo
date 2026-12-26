@@ -92,3 +92,5 @@ pub use workspace::{
 
 pub const PROTOCOL_V1: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+/// A single consistent inventory scan, transferred in bounded frames on the same pipe.
+pub const MAX_SKILL_LIST_BYTES: usize = 16 * MAX_FRAME_BYTES;

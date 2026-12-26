@@ -395,8 +395,21 @@ impl App {
         self
     }
 
-    #[allow(clippy::too_many_lines)] // One declarative RPC dispatch table, kept together for auditing.
     pub async fn handle(&self, request: JsonRpcRequest) -> JsonRpcResponse {
+        let response = self.dispatch(request).await;
+        if serde_json::to_vec(&response)
+            .is_ok_and(|bytes| bytes.len() > lazoo_protocol::MAX_FRAME_BYTES)
+        {
+            return JsonRpcResponse::failure(response.id, RpcError {
+                code: "LZ-RESPONSE-TOO-LARGE".to_owned(),
+                message: "response exceeds the IPC frame limit; request a smaller page or narrower detail".to_owned(), data: None,
+            });
+        }
+        response
+    }
+
+    #[allow(clippy::too_many_lines)] // One declarative RPC dispatch table, kept together for auditing.
+    pub(crate) async fn dispatch(&self, request: JsonRpcRequest) -> JsonRpcResponse {
         if request.jsonrpc != "2.0" {
             return failure(
                 &request.id,
@@ -525,19 +538,10 @@ impl App {
                 data: Some(json!({"method": method})),
             }),
         };
-        let response = match result {
+        match result {
             Ok(value) => JsonRpcResponse::success(request.id, value),
             Err(error) => JsonRpcResponse::failure(request.id, error),
-        };
-        if serde_json::to_vec(&response)
-            .is_ok_and(|bytes| bytes.len() > lazoo_protocol::MAX_FRAME_BYTES)
-        {
-            return JsonRpcResponse::failure(response.id, RpcError {
-                code: "LZ-RESPONSE-TOO-LARGE".to_owned(),
-                message: "response exceeds the IPC frame limit; request a smaller page or narrower detail".to_owned(), data: None,
-            });
         }
-        response
     }
 
     /// Retain a live receiver before fixing the durable replay interval. Callers drain with

@@ -1,0 +1,3 @@
+kind: Fixed
+body: Large Skills inventories load in smaller pieces, keeping search and duplicate checks together. [#69](https://github.com/anubhabx/lazoo/issues/69)
+time: 2026-12-26T02:06:55.8315854+05:30

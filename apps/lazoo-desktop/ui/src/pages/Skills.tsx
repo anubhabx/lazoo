@@ -339,7 +339,7 @@ function withMember(
 export function SkillsPage() {
   const bridge = useBridge();
   const { extensionBusy } = useAppState();
-  const read = useRead<SkillListResult>("skill.list");
+  const read = useRead<SkillListResult>("skill.list", { paged: true });
   useExtensionSync(read.reload);
   const list = read.data;
   const [working, setWorking] = useState(false);
@@ -529,6 +529,9 @@ export function SkillsPage() {
         }
       />
       <Failure error={read.error} />
+      {read.error ? (
+        <Button onClick={read.reload}>Retry loading skills</Button>
+      ) : null}
 
       {paused && list ? (
         <div className="ext-note" role="alert" data-tone="warning">

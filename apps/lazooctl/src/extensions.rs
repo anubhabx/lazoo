@@ -140,7 +140,7 @@ pub enum PluginMarketplaceCommand {
 pub(super) fn skill_request(command: &SkillCommand) -> (&'static str, Value, bool) {
     let (method, params) = match command {
         // Adoption is built from the list; `execute_adopt` runs the whole exchange.
-        SkillCommand::List | SkillCommand::Adopt(_) => ("skill.list", json!({})),
+        SkillCommand::List | SkillCommand::Adopt(_) => ("skill.list", json!({"paged":true})),
         SkillCommand::Source(SkillSourceCommand::Preview {
             source,
             source_kind,
@@ -387,7 +387,7 @@ pub(super) async fn execute_adopt(
     installation: &Installation,
     emit: &mut impl FnMut(String),
 ) -> Result<(), CliError> {
-    let list = call(installation, "skill.list", json!({})).await?;
+    let list = call(installation, "skill.list", json!({"paged":true})).await?;
     let mut plan = adopt_plan(&list, args).map_err(|message| {
         CliError::Rpc(RpcError {
             code: "LZ-INVALID-PARAMS".to_owned(),
