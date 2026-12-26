@@ -1,0 +1,3 @@
+kind: Changed
+body: Dithered textures highlight selected rows and focused cards. Short pointer transitions follow the Windows motion preference. [#73](https://github.com/anubhabx/lazoo/issues/73)
+time: 2026-12-26T02:06:56.0261365+05:30

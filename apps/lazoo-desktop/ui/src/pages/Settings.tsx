@@ -116,7 +116,7 @@ export function SettingsPage() {
           </div>
         ))}
       </nav>
-      <div className="settings__content">
+      <div className="settings__content" key={section}>
         {section === "general" ? <General /> : null}
         {section === "accounts" ? <AccountsPage /> : null}
         {section === "skills" ? <SkillsPage /> : null}
@@ -260,7 +260,7 @@ function General() {
       <Section
         title="Motion"
         description={
-          'Follows the Windows "Show animations" setting. When it is off, avatars hold still and nonessential motion is removed.'
+          "Pointer navigation uses short transitions. Keyboard navigation is instant. Turning off animations in Windows keeps avatars still and removes nonessential motion."
         }
       />
     </Page>

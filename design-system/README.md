@@ -66,7 +66,7 @@ The page frame is the `Page` primitive. It pads by `--lz-page-pad` (32 px) and h
 
 ## Shape and depth
 
-Radii are sharp: `--lz-radius-xs` 2 px (key caps, badges), `sm` 3 px (small controls, switch, tooltips), `md` 4 px (buttons, inputs, tiles), `xl` 6 px (cards, tables, menus, dialogs, toasts), `3xl` 8 px at most. Groups are separated by 1 px hairlines (`--lz-border-hairline`), not by fills or gaps. The page has no shadows: `--lz-shadow-raised` is `none`. Only floating layers cast one: `--lz-shadow-overlay` for menus and toasts, `--lz-shadow-modal` for dialogs, over `--lz-color-scrim`. The one decorative device is ordered (Bayer) dithering with a 2 px cell (`--lz-dither-cell`): agent avatars (`lib/dither.ts`), skeletons, meter reserve, the empty-state tile.
+Radii are sharp: `--lz-radius-xs` 2 px (key caps, badges), `sm` 3 px (small controls, switch, tooltips), `md` 4 px (buttons, inputs, tiles), `xl` 6 px (cards, tables, menus, dialogs, toasts), `3xl` 8 px at most. Groups are separated by 1 px hairlines (`--lz-border-hairline`), not by fills or gaps. The page has no shadows: `--lz-shadow-raised` is `none`. Only floating layers cast one: `--lz-shadow-overlay` for menus and toasts, `--lz-shadow-modal` for dialogs, over `--lz-color-scrim`. The one decorative device is ordered (Bayer) dithering with a 2 px cell (`--lz-dither-cell`): agent avatars (`lib/dither.ts`), skeletons, meter reserve, the empty-state tile, selected navigation rows and the edges of cards, dialogs and notifications. Keep the tiles at native resolution.
 
 ## Motion
 
@@ -77,7 +77,7 @@ Radii are sharp: `--lz-radius-xs` 2 px (key caps, badges), `sm` 3 px (small cont
 | `--lz-duration-moderate` | 160 ms | Panels and fades |
 | `--lz-duration-slow` | 200 ms | Mode and dialog changes |
 
-Easing is `--lz-ease-out` (`cubic-bezier(0.22, 1, 0.36, 1)`) by default; `--lz-ease-in-out`, `--lz-ease-standard` and `--lz-ease-in` exist for the rare other case. Moving surfaces use the spring in `primitives.tsx` (`SPRING`, no overshoot). Animate only colour, opacity and transform, by at most `--lz-motion-micro` (4 px) or `--lz-motion-panel` (8 px). Nothing triggered by the keyboard animates. Under `prefers-reduced-motion` the tokens collapse the durations and distances to 0 and the press scale to 1; ambient animation (spinner, skeleton, logo cursor) is switched off.
+Easing is `--lz-ease-out` (`cubic-bezier(0.22, 1, 0.36, 1)`) by default; `--lz-ease-in-out`, `--lz-ease-standard` and `--lz-ease-in` exist for the rare other case. Moving surfaces use the spring in `primitives.tsx` (`SPRING`, no overshoot). Animate only colour, opacity and transform, by at most `--lz-motion-micro` (4 px) or `--lz-motion-panel` (8 px). Pointer navigation reveals the incoming page, settings section, project rows or details panel. Remove the previous view immediately. Terminal pages may fade in but never translate. Keyboard navigation is instant. Under `prefers-reduced-motion` the tokens collapse the durations and distances to 0 and the press scale to 1; ambient animation (spinner, skeleton, logo cursor) is switched off.
 
 ## Components
 

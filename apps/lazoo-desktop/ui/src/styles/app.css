@@ -183,6 +183,7 @@ kbd,
   --lz-dither-25: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Crect width='2' height='2' fill='%23afb8c5' fill-opacity='.5'/%3E%3C/svg%3E");
   /* --lz-dither-ramp is drawn once at start (lib/dither.ts installDitherFields). */
   --lz-dither-ramp: none;
+  --lz-dither-corner: var(--lz-dither-25);
 }
 
 /* ---- shell ---------------------------------------------------------------- */
@@ -213,6 +214,46 @@ kbd,
 
 .shell[data-sidebar="collapsed"] .main {
   border-left-color: transparent;
+}
+
+/* Entry only. The previous page unmounts immediately and cannot take focus.
+   @starting-style runs on insertion, never when an existing page gets a click. */
+@media (prefers-reduced-motion: no-preference) {
+  .shell[data-input="pointer"]
+    :where(
+      .page-layer:not([data-page="settings"], [data-page="conversation"]),
+      .settings__content,
+      .rail-project__children,
+      .details
+    ) {
+    transition:
+      opacity var(--t-panel) var(--ease),
+      transform var(--t-panel) var(--ease);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(var(--lz-motion-micro));
+    }
+  }
+
+  .shell[data-input="pointer"] .details {
+    @starting-style {
+      transform: translateX(var(--lz-motion-panel));
+    }
+  }
+
+  /* Never move the native terminal or change its measuring rectangle. */
+  .shell[data-input="pointer"] .page-layer[data-page="conversation"] {
+    transition: opacity var(--t-fast) var(--ease);
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+
+.shell[data-input="keyboard"]
+  :is(.rail-row, .settings__nav .row, .rail-project__toggle svg) {
+  transition: none;
 }
 
 /* ---- titlebar --------------------------------------------------------------- */
@@ -334,7 +375,7 @@ kbd,
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--lz-color-window);
+  background: var(--lz-color-window) var(--lz-dither-ramp) repeat-x;
 }
 
 .rail__inner {
@@ -430,6 +471,7 @@ kbd,
 }
 
 .rail-row {
+  isolation: isolate;
   position: relative;
   display: flex;
   align-items: center;
@@ -453,6 +495,39 @@ kbd,
 .rail-row[aria-current="page"] {
   background: var(--lz-color-surface-selected);
   color: var(--lz-color-text-primary);
+}
+
+/* The leading rule locates the selection. The dotted edge stays behind
+   the row's content and leaves icon, label and shortcuts at full contrast. */
+:is(.rail-row, .settings__nav .row)[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset: 6px auto 6px 0;
+  width: 2px;
+  background: var(--lz-color-accent);
+}
+
+:is(.rail-row, .settings__nav .row)[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  width: min(48%, 88px);
+  background-color: var(--lz-color-accent);
+  mask: var(--lz-dither-corner) right center no-repeat;
+  opacity: 0.18;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :is(.rail-row__icon, .settings__nav .row__label) {
+    transition: transform var(--t-fast) var(--ease);
+  }
+
+  .rail-row:hover .rail-row__icon,
+  .settings__nav .row:hover .row__label {
+    transform: translateX(2px);
+  }
 }
 
 .rail-row__icon {
@@ -2734,6 +2809,11 @@ html[data-overlay] #root {
   min-height: var(--row-min);
   padding: var(--row-pad-y) var(--lz-space-12) var(--row-pad-y) var(--row-pad-x);
   border-bottom: 1px solid var(--lz-color-border-subtle);
+  transition: background-color var(--t-fast) var(--ease);
+}
+.ext-row:hover,
+.ext-row:focus-within {
+  background-color: var(--wash);
 }
 
 .ext-row:last-child {
