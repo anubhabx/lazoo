@@ -1,0 +1,60 @@
+name: Release notes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RELEASE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'chore/74-release-next' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for a new note or a documented exemption
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          EXEMPT: ${{ contains(github.event.pull_request.labels.*.name, 'no-release-note') }}
+        run: |
+          set -euo pipefail
+          changes=$(git diff --name-only "$BASE...$HEAD")
+          if [[ "$RELEASE" == true ]]; then
+            [[ "$(git rev-parse "$HEAD^1")" == "$BASE" ]] || { echo "Refresh the release PR from the latest main."; exit 1; }
+            git diff --quiet --no-renames --diff-filter=MD "$BASE" "$HEAD" -- '.changes/v*.md' || { echo "Released notes are immutable."; exit 1; }
+            if grep -Ev '^(\.changes/(unreleased/[^/]+\.yaml|v[0-9]+\.[0-9]+\.[0-9]+\.md)|CHANGELOG\.md|Cargo\.(lock|toml)|apps/lazoo-desktop/tauri\.conf\.json)$' <<<"$changes"; then
+              echo "Release PR contains unrelated changes."; exit 1
+            fi
+            exit 0
+          fi
+          if git cat-file -e "$BASE:.changes/header.tpl.md" 2>/dev/null && grep -E '^\.changes/v[0-9].*\.md$' <<<"$changes"; then
+            echo "Only the release PR can add versioned notes. Keep released history intact."; exit 1
+          fi
+          if git cat-file -e "$BASE:.changes/header.tpl.md" 2>/dev/null; then
+            git show "$BASE:Cargo.toml" | grep -m1 '^version = ' > "$RUNNER_TEMP/previous-version"
+            grep -m1 '^version = ' Cargo.toml | diff - "$RUNNER_TEMP/previous-version"
+          fi
+          git diff --quiet --no-renames --diff-filter=D "$BASE...$HEAD" -- '.changes/unreleased/*.yaml' || { echo "Only the release PR may consume pending notes."; exit 1; }
+          added=$(git diff --name-only --diff-filter=A "$BASE...$HEAD" -- '.changes/unreleased/*.yaml')
+          if [[ -z "$added" ]]; then
+            if [[ "$EXEMPT" != true ]] || ! jq -er '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | grep -Ei '^No user-visible change[[:space:]]*[-—][[:space:]]*[^[:space:]]'; then
+              echo "Add a Changie fragment or the no-release-note label and a reason in the PR."; exit 1
+            fi
+          fi
+      - name: Install pinned Changie
+        shell: pwsh
+        run: ./scripts/release/install-changie.ps1
+      - name: Check version consistency and preview unreleased notes
+        run: |
+          python3 -B scripts/release/test_notes.py
+          python3 -B scripts/release/notes.py >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RELEASE" == true ]]; then
+            python3 -B scripts/release/notes.py --verify "$(changie latest)"
+          fi

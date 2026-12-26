@@ -1,0 +1,3 @@
+kind: Fixed
+body: Claude Code 2.1.358 can start in a new folder again when the workspace path wraps in its trust prompt. [#67](https://github.com/anubhabx/lazoo/issues/67)
+time: 2026-12-26T15:21:16.7956873+05:30

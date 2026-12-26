@@ -1,0 +1,3 @@
+kind: Added
+body: Set launch flags for each harness in Settings. Lazoo checks them before launch and rejects flags that would override its controls. [#63](https://github.com/anubhabx/lazoo/issues/63)
+time: 2026-12-26T15:21:17.2796227+05:30

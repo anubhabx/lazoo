@@ -46,3 +46,10 @@ at startup, including a terminal scrollbar style. The app's content security
 policy was unchanged. Vite still warns about a chunk over 500 kB.
 
 [Keyboard-opened command palette](desktop-2026-12-26/command-palette.png)
+
+## Changelog preparation (#74)
+
+All three note tests passed. In disposable copies, Changie v1.27.0 prepared
+v0.1.1 automatically and v0.2.0 on explicit request. Each run included all 18
+pending entries. Verification accepted the matching version and rejected
+v9.9.9. The working versions were unchanged.

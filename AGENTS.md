@@ -23,6 +23,8 @@ Rules for each kind of work are in `.claude/rules/`. They apply to every harness
 4. **One concern per PR.** Something you find on the way becomes a new issue, not an extra commit.
 5. **Never merge, tag, publish a release or force-push a shared branch** unless the owner asked for that exact action.
 
+**Release notes.** Add a short Changie fragment for each user-visible outcome. For internal changes, use the `no-release-note` label and explain the exemption in the PR. Preserve versioned notes and leave version updates to the release PR. See [the release guide](docs/RELEASING.md).
+
 ## 2. Tools you must use
 
 | Tool | When |

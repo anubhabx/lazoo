@@ -8,6 +8,11 @@
 `pwsh -File scripts/gate.ps1` and paste its summary line (GATE PASS: n steps).
 Docs-only changes may skip the gate. -->
 
+## Release notes
+
+<!-- Add a .changes/unreleased/*.yaml fragment for each user-visible outcome.
+For internal work, use the no-release-note label and write “No user-visible change — ” followed by a reason. -->
+
 ## Screenshots
 
 <!-- UI changes only. Delete this section otherwise. -->

@@ -1,0 +1,3 @@
+kind: Changed
+body: Active terminal views stay mounted when you switch chats. Lazoo remembers closed views and reopens your last conversation on startup. [#64](https://github.com/anubhabx/lazoo/issues/64)
+time: 2026-12-26T15:21:17.153633+05:30
