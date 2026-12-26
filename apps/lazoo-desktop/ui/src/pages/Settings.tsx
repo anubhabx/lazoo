@@ -134,18 +134,38 @@ export function SettingsPage() {
 }
 
 /** Flat facts from any object; arrays of objects become tables. */
-function JsonFacts({ value }: { value: unknown }) {
+function JsonFacts({
+  value,
+  label = "Details",
+}: {
+  value: unknown;
+  label?: string;
+}) {
   if (value === null || value === undefined)
     return <span className="meta">Nothing yet.</span>;
   if (Array.isArray(value)) {
     if (!value.length) return <span className="meta">Empty.</span>;
-    const first = value[0];
-    if (typeof first === "object" && first !== null) {
-      const columns = Object.keys(first).filter(
-        (key) => typeof (first as Record<string, unknown>)[key] !== "object",
-      );
+    if (
+      value.every(
+        (item): item is Record<string, unknown> =>
+          typeof item === "object" && item !== null && !Array.isArray(item),
+      )
+    ) {
+      // A nullable field such as failureMessage can first appear on a later row.
+      const columns = [
+        ...new Set(
+          value.flatMap((row) =>
+            Object.keys(row).filter((key) => typeof row[key] !== "object"),
+          ),
+        ),
+      ];
       return (
-        <div className="table-wrap">
+        <div
+          className="table-wrap table-wrap--responsive"
+          role="region"
+          aria-label={label}
+          tabIndex={0}
+        >
           <table className="table">
             <thead>
               <tr>
@@ -158,8 +178,12 @@ function JsonFacts({ value }: { value: unknown }) {
               {value.map((row: Record<string, unknown>, index) => (
                 <tr key={index}>
                   {columns.map((column) => (
-                    <td key={column} className="mono">
-                      {String(row[column] ?? "")}
+                    <td
+                      key={column}
+                      className="mono"
+                      data-label={words(column)}
+                    >
+                      {String(row[column] ?? "—")}
                     </td>
                   ))}
                 </tr>
@@ -188,7 +212,7 @@ function JsonFacts({ value }: { value: unknown }) {
         .map(([key, item]) => (
           <div key={key}>
             <p className="section-title">{words(key)}</p>
-            <JsonFacts value={item} />
+            <JsonFacts value={item} label={words(key)} />
           </div>
         ))}
     </>
@@ -647,7 +671,12 @@ function Harnesses() {
       <Failure error={providers.error} />
       <Section>
         {providers.data ? (
-          <div className="table-wrap">
+          <div
+            className="table-wrap table-wrap--responsive"
+            role="region"
+            aria-label="Detected harnesses"
+            tabIndex={0}
+          >
             <table className="table">
               <thead>
                 <tr>
@@ -661,24 +690,21 @@ function Harnesses() {
               <tbody>
                 {providers.data.map((entry) => (
                   <tr key={entry.provider}>
-                    <td>{providerLabel(entry.provider)}</td>
-                    <td>
+                    <td data-label="Harness">
+                      {providerLabel(entry.provider)}
+                    </td>
+                    <td data-label="Detected">
                       {entry.detected ? (
                         <Badge tone="success">detected</Badge>
                       ) : (
                         <Badge>not found</Badge>
                       )}
                     </td>
-                    <td className="mono">
-                      <span
-                        className="cell-truncate"
-                        title={entry.executable ?? undefined}
-                      >
-                        {entry.executable ?? "—"}
-                      </span>
+                    <td className="mono" data-label="Executable">
+                      {entry.executable ?? "—"}
                     </td>
-                    <td>{entry.discoverySource ?? "—"}</td>
-                    <td>
+                    <td data-label="Source">{entry.discoverySource ?? "—"}</td>
+                    <td data-label="Auto-accept managed trust">
                       {entry.provider === "claude-code" ||
                       entry.provider === "antigravity" ? (
                         <TrustPolicy provider={entry.provider} />

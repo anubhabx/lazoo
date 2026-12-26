@@ -646,6 +646,7 @@ label.chip:hover {
 
 .page-header__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--lz-space-16);
@@ -670,8 +671,9 @@ label.chip:hover {
 
 .page-header__actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  flex: none;
+  max-width: 100%;
   gap: var(--lz-space-08);
 }
 
@@ -697,6 +699,7 @@ label.chip:hover {
 
 .page-section__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--lz-space-16);
@@ -726,8 +729,9 @@ label.chip:hover {
 
 .page-section__actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  flex: none;
+  max-width: 100%;
   gap: var(--lz-space-08);
 }
 
@@ -754,6 +758,9 @@ label.chip:hover {
 
 .card {
   display: grid;
+  /* An implicit auto track takes the min-content width of a nested table. */
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: var(--lz-space-12);
   padding: var(--lz-space-16);
 }
@@ -762,6 +769,70 @@ label.chip:hover {
 .card + .table-wrap,
 .table-wrap + .card {
   margin-top: var(--lz-space-16);
+}
+
+.card .table-wrap {
+  border: 0;
+  border-radius: 0;
+}
+
+.table-wrap--responsive {
+  container-type: inline-size;
+}
+
+.table-wrap--responsive .table :is(th, td) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  min-width: 12ch;
+  padding-block: var(--lz-space-08);
+  padding-inline: var(--lz-space-08);
+}
+
+.table-wrap--responsive .table td {
+  user-select: text;
+}
+
+/* At compact widths keep every value, including the trust control, in view.
+   The table headers remain available to assistive technology. */
+@container (max-width: 600px) {
+  .table-wrap--responsive .table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .table-wrap--responsive .table :is(tbody, tr) {
+    display: block;
+  }
+
+  .table-wrap--responsive .table tr {
+    padding-block: var(--lz-space-08);
+  }
+
+  .table-wrap--responsive .table tr + tr {
+    border-top: var(--lz-border-hairline) solid var(--lz-color-border);
+  }
+
+  .table-wrap--responsive .table td {
+    display: grid;
+    grid-template-columns: minmax(0, 34%) minmax(0, 1fr);
+    justify-items: start;
+    align-items: baseline;
+    gap: var(--lz-space-12);
+    min-width: 0;
+    height: auto;
+    padding: var(--lz-space-04) var(--lz-space-12);
+    border: 0;
+  }
+
+  .table-wrap--responsive .table td::before {
+    content: attr(data-label) / "";
+    color: var(--lz-color-text-muted);
+    font: var(--lz-weight-medium) var(--text-meta) / var(--leading-meta)
+      var(--lz-font-ui);
+  }
 }
 
 .card h3 {
@@ -917,8 +988,9 @@ label.chip:hover {
 
 .facts {
   display: grid;
-  grid-template-columns: minmax(96px, auto) minmax(0, 1fr);
-  gap: 8px 16px;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  gap: var(--lz-space-08) var(--lz-space-16);
   margin: 0;
 }
 
