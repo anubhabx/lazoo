@@ -1445,7 +1445,7 @@ fn interactive_command(
         }
         _ => unreachable!(),
     }
-    command
+    command.args(&request.extra_args)
 }
 fn prepare_generated_config(
     provider: ProviderKind,
@@ -1963,6 +1963,38 @@ mod tests {
             assert!(debug.contains(name), "{name} is not removed: {debug}");
         }
         assert!(!debug.contains("CLAUDE_CONFIG_DIR"), "{debug}");
+    }
+
+    #[test]
+    fn launch_flags_follow_lazoos_own_and_leave_its_denied_tools_in_place() {
+        use crate::ProviderKind::{Antigravity, ClaudeCode};
+        let directory = tempfile::tempdir().unwrap();
+        let generated = ["settings.json", "mcp.json"].map(|name| super::GeneratedFile {
+            path: directory.path().join(name),
+            digest: String::new(),
+        });
+        let mut request =
+            crate::SessionRequest::new(directory.path()).with_permission_mode("full-access");
+        request.extra_args = vec!["--disallowedTools".to_owned(), "WebSearch".to_owned()];
+        for provider in [ClaudeCode, Antigravity] {
+            let command = super::interactive_command(
+                provider,
+                lazoo_runtime::TerminalCommand::new("native", directory.path(), 80, 24),
+                &request,
+                &generated,
+            );
+            let debug = format!("{command:?}");
+            assert!(
+                debug.contains(r#""--disallowedTools", "WebSearch"]"#),
+                "{debug}"
+            );
+            if provider == ClaudeCode {
+                assert!(
+                    debug.contains("AskUserQuestion,EnterPlanMode,ExitPlanMode"),
+                    "{debug}"
+                );
+            }
+        }
     }
 
     fn launch(provider: crate::ProviderKind, mode: Option<&str>) -> String {

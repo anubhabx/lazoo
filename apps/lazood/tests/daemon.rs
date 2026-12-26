@@ -163,6 +163,8 @@ struct FakeSessionBackend {
     resume_ids: Arc<Mutex<Vec<String>>>,
     /// The provider and permission mode of every session start, in order.
     session_permission_modes: Arc<Mutex<Vec<SessionStart>>>,
+    /// The launch flags of every session start, in order.
+    launch_flags: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl Default for FakeSessionBackend {
@@ -194,6 +196,7 @@ impl Default for FakeSessionBackend {
             session_tools: Arc::new(Mutex::new(Vec::new())),
             resume_ids: Arc::new(Mutex::new(Vec::new())),
             session_permission_modes: Arc::new(Mutex::new(Vec::new())),
+            launch_flags: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -355,6 +358,10 @@ impl SessionBackend for FakeSessionBackend {
             if let Some(resumed) = &request.session_id {
                 self.resume_ids.lock().unwrap().push(resumed.clone());
             }
+            self.launch_flags
+                .lock()
+                .unwrap()
+                .push(request.extra_args.clone());
             Ok(Box::new(FakeManagedSession {
                 // A resumed native session keeps its id, as Claude Code's `--resume` does.
                 id: request
@@ -16269,4 +16276,189 @@ async fn a_successful_smoke_verifies_an_opencode_employee_and_survives_a_refresh
     let created = conversation("conversation-after-smoke").await;
     assert!(created.error.is_none(), "{:?}", created.error);
     assert_desktop_is_roster_neutral(&app).await;
+}
+
+async fn set_launch_flags(app: &App, provider: &str, args: &[&str], revision: u64) {
+    app.handle(request(
+        "launch-set",
+        "provider.launch.set",
+        json!({"provider": provider, "args": args, "expectedRevision": revision}),
+    ))
+    .await
+    .result
+    .unwrap();
+}
+
+fn warm_params(employee_id: uuid::Uuid, key: &str) -> serde_json::Value {
+    json!({"employeeId": employee_id, "expectedEmployeeRevision": 1, "idempotencyKey": key})
+}
+
+#[tokio::test]
+async fn launch_flags_are_validated_revision_fenced_and_shown() {
+    let (_temporary, app) = test_app();
+    let show = |id: &str| {
+        app.handle(request(
+            id,
+            "provider.launch.show",
+            json!({"provider": "claude"}),
+        ))
+    };
+    assert_eq!(
+        show("unset").await.result.unwrap(),
+        json!({"provider": "claude-code", "args": [], "revision": 0})
+    );
+    set_launch_flags(&app, "claude", &["--debug"], 0).await;
+    let saved = json!({"provider": "claude-code", "args": ["--debug"], "revision": 1});
+    assert_eq!(show("saved").await.result.unwrap(), saved);
+
+    for (params, code, said) in [
+        (
+            json!({"provider": "claude-code", "args": [], "expectedRevision": 0}),
+            "LZ-LAUNCH-FLAGS-STALE",
+            "current revision is 1",
+        ),
+        (
+            json!({"provider": "claude-code", "args": ["--yolo"], "expectedRevision": 1}),
+            "LZ-LAUNCH-FLAGS-INVALID",
+            "`--yolo` widens",
+        ),
+        (
+            json!({"provider": "nonesuch", "args": [], "expectedRevision": 0}),
+            "LZ-PROVIDER-UNKNOWN",
+            "nonesuch",
+        ),
+    ] {
+        let error = app
+            .handle(request("refused", "provider.launch.set", params))
+            .await
+            .error
+            .unwrap();
+        assert_eq!(error.code, code, "{}", error.message);
+        assert!(error.message.contains(said), "{}", error.message);
+    }
+    assert_eq!(show("unchanged").await.result.unwrap(), saved);
+}
+
+#[tokio::test]
+async fn sessions_and_the_readiness_smoke_start_with_the_launch_flags() {
+    let (_temporary, app, backend, employee_id) = session_test_app();
+    set_launch_flags(&app, "codex", &["--strict-config"], 0).await;
+    app.handle(request(
+        "warm",
+        "session.warm",
+        warm_params(employee_id, "flags-warm"),
+    ))
+    .await
+    .result
+    .unwrap();
+    app.handle(request(
+        "smoke",
+        "provider.smoke",
+        json!({"provider": "codex", "prompt": "Reply OK"}),
+    ))
+    .await
+    .result
+    .unwrap();
+    assert_eq!(
+        *backend.launch_flags.lock().unwrap(),
+        [["--strict-config"], ["--strict-config"]]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_start_with_launch_flags_set_says_to_check_them() {
+    let (_temporary, app, backend, employee_id) = session_test_app();
+    set_launch_flags(&app, "codex", &["--strict-config"], 0).await;
+    backend.fail_starts.store(2, Ordering::SeqCst);
+    let warm = app
+        .handle(request(
+            "warm",
+            "session.warm",
+            warm_params(employee_id, "flags-fail"),
+        ))
+        .await
+        .error
+        .unwrap();
+    assert_eq!(warm.code, "LZ-SESSION-START-FAILED");
+    let smoke = app
+        .handle(request(
+            "smoke",
+            "provider.smoke",
+            json!({"provider": "codex", "prompt": "Reply OK"}),
+        ))
+        .await
+        .error
+        .unwrap();
+    for message in [warm.message, smoke.message] {
+        assert!(message.contains("not"), "the reason is kept: {message}");
+        assert!(
+            message.contains("Codex launch flags in Settings"),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stored_launch_flags_are_checked_again_before_a_start() {
+    let temporary = tempdir().unwrap();
+    let root = DataRoot::from_path(temporary.path().join("data"));
+    root.ensure().unwrap();
+    let store = Store::open_path(root.state_db()).unwrap();
+    let employee = configured_employee(&store);
+    store
+        .set_launch_flags("codex", &["--yolo".to_owned()], 0)
+        .unwrap();
+    let backend = FakeSessionBackend::default();
+    let app = App::new_with_session_backend(
+        store,
+        root,
+        DiscoveryEnvironment::empty(),
+        Arc::new(backend.clone()),
+    )
+    .unwrap();
+    let error = app
+        .handle(request(
+            "warm",
+            "session.warm",
+            warm_params(employee.id, "flags-stored"),
+        ))
+        .await
+        .error
+        .unwrap();
+    assert_eq!(error.code, "LZ-SESSION-START-FAILED");
+    assert!(
+        error.message.contains("Codex launch flags") && error.message.contains("`--yolo`"),
+        "{}",
+        error.message
+    );
+    assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn an_owner_terminal_takeover_runs_with_the_launch_flags() {
+    let (_temporary, _store, app, _backend, employee_id) = attach_test_app();
+    let session = suspended_session(&app, employee_id, "flags-attach").await;
+    set_launch_flags(&app, "codex", &["--strict-config"], 0).await;
+    let attached = app
+        .handle(request(
+            "attach",
+            "session.terminal.attach",
+            attach_params(&session, "flags-attach"),
+        ))
+        .await
+        .result
+        .unwrap();
+    let terminal = attached["terminal"].clone();
+    assert_eq!(
+        terminal["args"],
+        json!(["--strict-config", "resume", "native-1"])
+    );
+    app.handle(request(
+        "stop-terminal",
+        "terminal.stop",
+        stop_terminal_params(&terminal),
+    ))
+    .await
+    .result
+    .unwrap();
 }

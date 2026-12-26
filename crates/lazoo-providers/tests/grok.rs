@@ -56,6 +56,25 @@ fn grok_launch_preserves_model_reasoning_and_fail_closed_permissions() {
 }
 
 #[test]
+fn grok_takes_the_users_flags_before_the_agent_subcommand() {
+    let mut request = SessionRequest::new(r"C:\repo");
+    request.extra_args = vec!["--deny".to_owned(), "Bash(rm*)".to_owned()];
+    let command = GrokAdapter::command(Path::new(r"C:\Tools\grok.exe"), &request);
+    assert_eq!(
+        command.args,
+        [
+            "--permission-mode",
+            "dontAsk",
+            "--deny",
+            "Bash(rm*)",
+            "agent",
+            "stdio"
+        ]
+        .map(OsString::from)
+    );
+}
+
+#[test]
 fn grok_defaults_to_dont_ask_instead_of_inheriting_native_always_approve() {
     let command = GrokAdapter::command(
         Path::new(r"C:\Tools\grok.exe"),

@@ -54,6 +54,9 @@ impl CopilotAdapter {
         if let Some(effort) = &request.effort {
             command = command.arg("--effort").arg(effort);
         }
+        command
+            .args
+            .extend(request.extra_args.iter().map(Into::into));
         command.apply_environment(&request.launch_environment);
         // An ambient opt-in bypasses Copilot's approval UI. Lazoo is the permission authority
         // for ACP sessions, so never inherit it from an interactive shell or personal profile.

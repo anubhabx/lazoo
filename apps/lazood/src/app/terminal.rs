@@ -985,7 +985,8 @@ impl App {
             .parse::<ProviderKind>()
             .map_err(super::provider_error)?;
         let native_session_id = session.native_session_id.as_deref().unwrap_or_default();
-        let Some(args) = attach_args(provider, native_session_id) else {
+        let flags = self.launch_flags(provider)?;
+        let Some(args) = attach_args(provider, native_session_id, &flags) else {
             return Err(super::session_failure(
                 "LZ-SESSION-ATTACH-UNSUPPORTED",
                 "no proven native resume command exists for this session's provider",
@@ -993,14 +994,9 @@ impl App {
             ));
         };
         let executable = self
-            .providers
-            .discover(&self.provider_environment)
-            .into_iter()
-            .find(|discovery| discovery.provider == provider)
-            .and_then(|discovery| discovery.candidate)
+            .provider_executable(provider)
             .ok_or(ProviderError::NotDetected(provider))
-            .map_err(super::provider_error)?
-            .path;
+            .map_err(super::provider_error)?;
         let cwd = match self
             .store
             .task_workspace_for_session(session.id)
@@ -1235,7 +1231,7 @@ async fn with_native_resume_flags(
     mut open: TerminalOpenParams,
     provider: &str,
 ) -> TerminalOpenParams {
-    if provider != "codex" || open.args.first().map(String::as_str) != Some("resume") {
+    if provider != "codex" || !open.args.iter().any(|argument| argument == "resume") {
         return open;
     }
     let probe = timeout(

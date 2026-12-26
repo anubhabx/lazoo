@@ -248,7 +248,7 @@ impl App {
         }
         let Some(native_session_id) = prior
             .native_session_id
-            .filter(|id| attach_args(provider, id).is_some())
+            .filter(|id| attach_args(provider, id, &[]).is_some())
         else {
             return skipped("unsupported-provider");
         };

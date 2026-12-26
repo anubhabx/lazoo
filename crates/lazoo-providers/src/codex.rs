@@ -60,6 +60,10 @@ impl CodexAdapter {
             CommandSpec::new(executable, &request.cwd),
             &request.launch_environment,
         );
+        // Codex's own flags are global, so they go before the subcommand.
+        command
+            .args
+            .extend(request.extra_args.iter().map(Into::into));
         command = command.arg("app-server").arg("--listen").arg("stdio://");
         command.apply_environment(&request.launch_environment);
         command
@@ -374,7 +378,7 @@ pub struct CodexSession {
     native_host_pid: Option<u32>,
     job: Option<std::sync::Arc<lazoo_runtime::JobObject>>,
     resumed: bool,
-    request: SessionRequest,
+    pub(crate) request: SessionRequest,
     active_turn: RwLock<Option<String>>,
     turn_gate: Mutex<()>,
     live_view: CodexBrokerReadHandle,
@@ -1531,5 +1535,32 @@ fn required_nonempty(value: String, field: &str) -> Result<String, ProviderError
         )))
     } else {
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_flags_go_before_the_app_server_subcommand() {
+        let mut request = SessionRequest::new(r"C:\repo");
+        request.extra_args = vec!["--strict-config".to_owned()];
+        request
+            .launch_environment
+            .set("OPENAI_BASE_URL", "https://gateway.example/v1");
+        let command = CodexAdapter::command_for_request(Path::new("codex.exe"), &request);
+        assert_eq!(
+            command.args,
+            [
+                "-c",
+                r#"openai_base_url="https://gateway.example/v1""#,
+                "--strict-config",
+                "app-server",
+                "--listen",
+                "stdio://"
+            ]
+            .map(std::ffi::OsString::from)
+        );
     }
 }

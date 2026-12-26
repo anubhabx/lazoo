@@ -200,6 +200,7 @@ pub const ALLOWED: &[(&str, Kind)] = &[
     ("native.trust.list", Kind::Read),
     ("native.trust.show", Kind::Read),
     ("native.trust.policy.show", Kind::Read),
+    ("provider.launch.show", Kind::Read),
     ("project.register", Kind::Mutation),
     ("employee.create", Kind::Mutation),
     ("employee.update", Kind::Mutation),
@@ -225,6 +226,7 @@ pub const ALLOWED: &[(&str, Kind)] = &[
     ("native.trust.resolve", Kind::Mutation),
     ("native.trust.policy.set", Kind::Mutation),
     ("native.trust.policy.reset", Kind::Mutation),
+    ("provider.launch.set", Kind::Mutation),
     ("provider.accounts.put", Kind::Mutation),
     ("provider.accounts.remove", Kind::Mutation),
     ("provider.accounts.policy", Kind::Mutation),
@@ -418,8 +420,8 @@ mod tests {
             .iter()
             .filter(|(_, kind)| *kind == Kind::Read)
             .count();
-        assert_eq!(reads, 44);
-        assert_eq!(ALLOWED.len() - reads, 50);
+        assert_eq!(reads, 45);
+        assert_eq!(ALLOWED.len() - reads, 51);
     }
 
     #[test]

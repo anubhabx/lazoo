@@ -378,6 +378,26 @@ pub enum ProviderCommand {
         #[arg(long)]
         model: Option<String>,
     },
+    /// The flags added to a harness's command line. A change applies from the next start.
+    Launch {
+        #[command(subcommand)]
+        command: ProviderLaunchCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderLaunchCommand {
+    Show {
+        provider: String,
+    },
+    /// Replace the flags. Put them after `--`, one argument each; none clears them.
+    Set {
+        provider: String,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -908,6 +928,7 @@ fn response_timeout(method: &str) -> Duration {
         | "events.list"
         | "roster.get"
         | "provider.list"
+        | "provider.launch.show"
         | "provider.accounts.list"
         | "session.terminal.status" => SHORT_RESPONSE_TIMEOUT,
         _ => LONG_RESPONSE_TIMEOUT,
@@ -1034,6 +1055,21 @@ fn provider_request(command: &ProviderCommand) -> (&'static str, Value, bool) {
             }
             ("provider.smoke", params, false)
         }
+        ProviderCommand::Launch {
+            command: ProviderLaunchCommand::Show { provider },
+        } => ("provider.launch.show", json!({"provider": provider}), false),
+        ProviderCommand::Launch {
+            command:
+                ProviderLaunchCommand::Set {
+                    provider,
+                    expected_revision,
+                    args,
+                },
+        } => (
+            "provider.launch.set",
+            json!({"provider": provider, "args": args, "expectedRevision": expected_revision}),
+            false,
+        ),
     }
 }
 
@@ -2191,6 +2227,7 @@ mod tests {
             "events.list",
             "roster.get",
             "provider.list",
+            "provider.launch.show",
             "session.terminal.status",
         ] {
             assert_eq!(response_timeout(method), SHORT_RESPONSE_TIMEOUT, "{method}");

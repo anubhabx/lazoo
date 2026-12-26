@@ -725,6 +725,24 @@ fn native_view_request_with_token(
 }
 
 #[tokio::test]
+async fn codex_view_resumes_with_the_flags_the_session_started_with() {
+    ensure_session_host();
+    let temporary = tempdir().unwrap();
+    let mut request = SessionRequest::new(temporary.path());
+    request.extra_args = vec!["--strict-config".to_owned()];
+    let session = CodexAdapter::with_executable(fake_codex())
+        .start(&request)
+        .await
+        .unwrap();
+    let lease = session.open_native_view().await.unwrap().unwrap();
+    assert_eq!(
+        lease.launch_descriptor().command().args[..2],
+        ["--strict-config", "resume"].map(OsString::from)
+    );
+    session.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn native_view_history_failures_cannot_end_canonical_work() {
     ensure_session_host();
     for trigger in ["oversized-view-history", "flood-view-history"] {

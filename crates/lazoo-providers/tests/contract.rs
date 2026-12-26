@@ -17,34 +17,55 @@ fn contained_host_pid_is_part_of_the_session_contract(session: &impl ProviderSes
 #[test]
 fn attach_args_name_only_the_documented_resume_shapes_and_refuse_placeholders() {
     assert_eq!(
-        attach_args(ProviderKind::ClaudeCode, "0b8e4c2a-session"),
+        attach_args(ProviderKind::ClaudeCode, "0b8e4c2a-session", &[]),
         Some(vec!["--resume".to_owned(), "0b8e4c2a-session".to_owned()])
     );
     assert_eq!(
-        attach_args(ProviderKind::Codex, "thread-7"),
+        attach_args(ProviderKind::Codex, "thread-7", &[]),
         Some(vec!["resume".to_owned(), "thread-7".to_owned()])
     );
     assert_eq!(
-        attach_args(ProviderKind::OpenCode, "ses_1"),
+        attach_args(ProviderKind::OpenCode, "ses_1", &[]),
         Some(vec!["--session".to_owned(), "ses_1".to_owned()])
     );
     assert_eq!(
-        attach_args(ProviderKind::Antigravity, "native-1"),
+        attach_args(ProviderKind::Antigravity, "native-1", &[]),
         Some(vec!["--conversation".to_owned(), "native-1".to_owned()])
     );
-    assert_eq!(attach_args(ProviderKind::GrokBuild, "session-1"), None);
+    assert_eq!(attach_args(ProviderKind::GrokBuild, "session-1", &[]), None);
     assert_eq!(
-        attach_args(ProviderKind::GitHubCopilot, "0b8e4c2a-session"),
+        attach_args(ProviderKind::GitHubCopilot, "0b8e4c2a-session", &[]),
         Some(vec!["--resume=0b8e4c2a-session".to_owned()])
     );
     for provider in ProviderKind::ALL {
-        assert_eq!(attach_args(provider, ""), None, "{provider} empty id");
+        assert_eq!(attach_args(provider, "", &[]), None, "{provider} empty id");
         assert_eq!(
-            attach_args(provider, "pending:0b8e4c2a"),
+            attach_args(provider, "pending:0b8e4c2a", &[]),
             None,
             "{provider} placeholder id"
         );
     }
+}
+
+#[test]
+fn attach_args_put_launch_flags_where_each_cli_accepts_them() {
+    let flags = ["--debug".to_owned()];
+    assert_eq!(
+        attach_args(ProviderKind::Codex, "thread-7", &flags),
+        Some(
+            ["--debug", "resume", "thread-7"]
+                .map(str::to_owned)
+                .to_vec()
+        )
+    );
+    assert_eq!(
+        attach_args(ProviderKind::ClaudeCode, "native-1", &flags),
+        Some(
+            ["--resume", "native-1", "--debug"]
+                .map(str::to_owned)
+                .to_vec()
+        )
+    );
 }
 
 #[test]

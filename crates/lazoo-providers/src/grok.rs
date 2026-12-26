@@ -44,6 +44,9 @@ impl GrokAdapter {
         if let Some(effort) = &request.effort {
             command = command.arg("--reasoning-effort").arg(effort);
         }
+        command
+            .args
+            .extend(request.extra_args.iter().map(Into::into));
         command.arg("agent").arg("stdio")
     }
 
