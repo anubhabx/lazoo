@@ -1,7 +1,9 @@
 use std::{ffi::c_void, io, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use lazoo_protocol::PROTOCOL_V1;
+use lazoo_protocol::{
+    JsonRpcRequest, JsonRpcResponse, MAX_FRAME_BYTES, MAX_SKILL_LIST_BYTES, PROTOCOL_V1, RpcError,
+};
 use lazoo_runtime::{Installation, OwnerSecurity};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
@@ -51,6 +53,75 @@ impl AuthenticatedConnection {
     pub async fn receive_json<T: DeserializeOwned>(&mut self) -> Result<T, IpcError> {
         let payload = read_frame(&mut self.stream).await?;
         Ok(serde_json::from_slice(&payload)?)
+    }
+
+    /// Keep ordinary replies wire-compatible. A large inventory must come from one scan:
+    /// rereading directories for each page could mix old checksums with new paths.
+    pub async fn send_skill_list(&mut self, response: &JsonRpcResponse) -> Result<(), IpcError> {
+        let bytes = serde_json::to_vec(response)?;
+        if bytes.len() <= MAX_FRAME_BYTES {
+            return self.send_bytes(&bytes).await;
+        }
+        if bytes.len() > MAX_SKILL_LIST_BYTES {
+            return self.send_json(&JsonRpcResponse::failure(&response.id, RpcError {
+                code: "LZ-EXTENSION-LIMIT".into(),
+                message: "Skills inventory exceeds 16 MiB. Reduce the skill folders or descriptions and reload.".into(),
+                data: None,
+            })).await;
+        }
+        let header = JsonRpcResponse::success(
+            &response.id,
+            serde_json::json!({"skillListBytes":bytes.len()}),
+        );
+        self.send_json(&header).await?;
+        for page in bytes.chunks(MAX_FRAME_BYTES) {
+            self.send_bytes(page).await?;
+        }
+        Ok(())
+    }
+
+    /// The caller's response deadline covers the header and all continuation frames.
+    pub async fn receive_response(
+        &mut self,
+        request: &JsonRpcRequest,
+    ) -> Result<JsonRpcResponse, IpcError> {
+        let header: JsonRpcResponse = self.receive_json().await?;
+        if !request.pages_skills() || header.error.is_some() {
+            return Ok(header);
+        }
+        let Some(length) = header.result.as_ref().and_then(|v| v.get("skillListBytes")) else {
+            return Ok(header);
+        };
+        let invalid = || {
+            IpcError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid skill inventory transfer",
+            ))
+        };
+        let length = length
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        if header.id != request.id
+            || header.jsonrpc != "2.0"
+            || !(MAX_FRAME_BYTES + 1..=MAX_SKILL_LIST_BYTES).contains(&length)
+        {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::with_capacity(length);
+        while bytes.len() < length {
+            let size = MAX_FRAME_BYTES.min(length - bytes.len());
+            let page = self.receive_bytes(size).await?;
+            if page.len() != size {
+                return Err(invalid());
+            }
+            bytes.extend_from_slice(&page);
+        }
+        let response: JsonRpcResponse = serde_json::from_slice(&bytes)?;
+        if response.id != request.id || response.jsonrpc != "2.0" {
+            return Err(invalid());
+        }
+        Ok(response)
     }
 
     #[must_use]
@@ -422,6 +493,73 @@ mod tests {
     use std::io;
 
     use super::is_retryable_open_error;
+
+    fn pair() -> (
+        super::AuthenticatedConnection,
+        super::AuthenticatedConnection,
+    ) {
+        let (client, server) = tokio::io::duplex(8192);
+        let connection = |stream| super::AuthenticatedConnection {
+            stream: Box::new(stream),
+            protocol_version: lazoo_protocol::PROTOCOL_V1,
+        };
+        (connection(client), connection(server))
+    }
+
+    #[tokio::test]
+    async fn skill_list_crosses_frames_without_splitting_or_losing_a_record() {
+        use lazoo_protocol::{JsonRpcResponse, MAX_FRAME_BYTES};
+        use serde_json::json;
+
+        let request = super::JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "scan".into(),
+            method: "skill.list".into(),
+            params: json!({"paged":true}),
+        };
+        for size in [4, MAX_FRAME_BYTES] {
+            let (mut client, mut server) = pair();
+            let response = JsonRpcResponse::success(
+                "scan",
+                json!({
+                    "revision": 13, "inventory":[{"description":"壁".repeat(size)},{"name":"last"}],
+                    "library":[], "exposures":[{"shared":true}], "pending":null
+                }),
+            );
+            let (sent, received) = tokio::join!(
+                server.send_skill_list(&response),
+                client.receive_response(&request)
+            );
+            sent.unwrap();
+            assert_eq!(received.unwrap(), response);
+        }
+    }
+
+    #[tokio::test]
+    async fn skill_list_rejects_oversized_or_incomplete_transfers_before_decoding() {
+        use lazoo_protocol::{JsonRpcResponse, MAX_SKILL_LIST_BYTES};
+        use serde_json::json;
+
+        let request = super::JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "scan".into(),
+            method: "skill.list".into(),
+            params: json!({"paged":true}),
+        };
+        for length in [MAX_SKILL_LIST_BYTES + 1, MAX_SKILL_LIST_BYTES] {
+            let (mut client, mut server) = pair();
+            server
+                .send_json(&JsonRpcResponse::success(
+                    "scan",
+                    json!({"skillListBytes":length}),
+                ))
+                .await
+                .unwrap();
+            server.send_bytes(&[]).await.unwrap();
+            drop(server);
+            assert!(client.receive_response(&request).await.is_err());
+        }
+    }
 
     #[test]
     fn client_retries_busy_and_not_found_pipe_errors() {

@@ -126,6 +126,23 @@ async fn serve_connection(
                 "client request timed out",
             ))
         })??;
+    if request.pages_skills() {
+        let response = app
+            .dispatch(JsonRpcRequest {
+                params: json!({}),
+                ..request
+            })
+            .await;
+        timeout(REQUEST_TIMEOUT, connection.send_skill_list(&response))
+            .await
+            .map_err(|_| {
+                lazoo_ipc::IpcError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "skills response timed out",
+                ))
+            })??;
+        return Ok(());
+    }
     if request.method != "events.subscribe" {
         send_response(&mut connection, &app.handle(request).await).await?;
         return Ok(());

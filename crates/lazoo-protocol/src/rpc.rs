@@ -11,6 +11,14 @@ pub struct JsonRpcRequest {
     pub params: Value,
 }
 
+impl JsonRpcRequest {
+    /// Only clients that opt in can receive a skillListBytes header and continuation frames.
+    #[must_use]
+    pub fn pages_skills(&self) -> bool {
+        self.method == "skill.list" && self.params == serde_json::json!({"paged": true})
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RpcError {

@@ -166,6 +166,8 @@ Pop-Location
 
 ## Skills and native plugins
 
+Skills inventories travel in bounded frames with a 16 MiB total limit. Update the desktop, CLI and daemon together for large inventories.
+
 In the desktop, **Settings → Skills** adds skills from a skills.sh page, GitHub (`owner/repo` or a
 tree URL), any Git URL or a local folder: preview what the source contains, pick skills and the
 harnesses that should see them, and choose link (one copy, junctions into each harness) or copy.
@@ -208,6 +210,8 @@ They do not prove a network install, Antigravity skill exposure, or the
 extension-operation suite.
 
 ## Verification
+
+See the [desktop and release checks](verification/2026-12-26-desktop-and-release-checks.md) for results from the combined Windows build.
 
 **Run the gate locally before raising a PR.** The repository is public, so Actions minutes are no longer the constraint, but the acceptance scripts need a real Windows desktop session that hosted runners do not provide. CI (`.github/workflows/ci.yml`) is only a backstop: on pull requests it runs the format check, the UI check and clippy, not the workspace tests or the acceptance scripts. Put the local gate result (`GATE PASS: <n> steps`, or the failed steps) in the PR description. `artifacts/` is local output and is not tracked. Evidence cited by older verification notes is in git history at `d2ba8a8` and earlier.
 

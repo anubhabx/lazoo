@@ -911,7 +911,7 @@ async fn round_trip(
     timeout(REQUEST_WRITE_TIMEOUT, connection.send_json(request))
         .await
         .map_err(|_| timed_out("daemon request write timed out"))??;
-    timeout(response_deadline, connection.receive_json())
+    timeout(response_deadline, connection.receive_response(request))
         .await
         .map_err(|_| timed_out("daemon response timed out"))?
         .map_err(CliError::Ipc)
